@@ -4,3 +4,4 @@
 *.wav
 *.m4a
 results*.json
+.build/
