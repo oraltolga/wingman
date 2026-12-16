@@ -1,0 +1,6 @@
+*.env
+.env
+*transcript*
+*.wav
+*.m4a
+results*.json
