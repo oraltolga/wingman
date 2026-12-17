@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# wingman ask "question"   |   wingman health
+PORT="${WINGMAN_PORT:-8787}"
+case "$1" in
+  health) curl -s "http://127.0.0.1:$PORT/health"; echo ;;
+  ask) shift; python3 - "$PORT" "$*" <<'PY'
+import json, sys, urllib.request
+port, q = sys.argv[1], sys.argv[2]
+req = urllib.request.Request(f"http://127.0.0.1:{port}/ask", data=json.dumps({"q": q}).encode(), headers={"Content-Type": "application/json"})
+with urllib.request.urlopen(req, timeout=120) as r:
+    buf = b""
+    while True:
+        ch = r.read(64)
+        if not ch: break
+        buf += ch
+        if b"\x1e" not in buf:
+            sys.stdout.write(ch.decode(errors="ignore")); sys.stdout.flush()
+    text, _, footer = buf.decode(errors="ignore").partition("\x1e")
+    f = json.loads(footer or "{}")
+    print("\n\nSources:")
+    for s in f.get("sources", [])[:6]: print(f'  [S{s["n"]}] {s["source"]} · {s["title"]} · {s["date"]}  {s.get("url") or ""}')
+    print(f'  first word {f.get("t_first_word_s")}s · total {f.get("t_total_s")}s')
+PY
+  ;;
+  *) echo 'usage: wingman ask "question" | wingman health' ;;
+esac

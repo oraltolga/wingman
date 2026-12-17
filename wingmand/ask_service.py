@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+"""Wingman Ask service: local index over your work memory + question answering.
+
+Sources (each optional, configured in the profile):
+  granola_archive  - the local store written by archive_granola.py
+  slack            - your messages + mentions + full history of listed channels
+  jira             - issues you are assignee / reporter / watcher of
+  gitlab           - merge requests you authored (via the `glab` CLI)
+
+Runs a local HTTP server on 127.0.0.1 only:
+  POST /ask   {"q": "..."}  -> streamed text answer, then a JSON footer line
+  GET  /health              -> index size, last refresh, per-source counts
+Re-indexes every `refresh_minutes`. Only new or changed items are embedded.
+"""
+import argparse, base64, hashlib, json, math, os, re, sqlite3, subprocess, sys, threading, time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import httpx, numpy as np
+
+# ---------- profile + secrets ----------
+def read_var(path, var):
+    for line in open(os.path.expanduser(path), errors="ignore"):
+        m = re.match(rf'\s*(?:export\s+)?{re.escape(var)}=(.*)', line)
+        if m: return m.group(1).strip().strip('"').strip("'")
+    raise SystemExit(f"{var} not found in {path}")
+
+def json_path(path, dotted):
+    obj = json.load(open(os.path.expanduser(path)))
+    for k in dotted.split("."): obj = obj[k]
+    return obj
+
+class Profile:
+    def __init__(self, path):
+        self.p = json.load(open(os.path.expanduser(path)))
+        self.store = os.path.expanduser(self.p["store"]); os.makedirs(self.store, exist_ok=True)
+        m = self.p["models"]
+        self.base = m["base_url"]; self.key = read_var(m["key_file"], m["key_var"])
+        self.embed_model, self.parse_model, self.answer_model = m["embed"], m["parse"], m["answer"]
+        self.user = self.p.get("user_name", "the user")
+        self.since = self.p.get("since", (date.today() - timedelta(days=60)).isoformat())
+
+# ---------- sources ----------
+def src_granola(prof, cfg, since):
+    mdir = os.path.join(prof.store, "meetings"); out = []
+    for f in sorted(os.listdir(mdir)) if os.path.isdir(mdir) else []:
+        if not f.endswith(".json"): continue
+        rec = json.load(open(os.path.join(mdir, f))); n = rec["note"]
+        d = ((n.get("calendar_event") or {}).get("start_time") or n.get("created_at") or "")[:10]
+        att = [a.get("name") or a.get("email") or "" for a in (n.get("attendees") or [])]
+        head = f'{n.get("title")} ({d}; {", ".join(a for a in att[:8] if a)})'
+        base = dict(source="meeting", date=d, title=n.get("title") or "", group=n["id"], people=" ".join(att).lower(), n_people=len(att), url=n.get("web_url"))
+        for k, part in enumerate(re.split(r"\n(?=#+ )", n.get("summary_markdown") or "")):
+            if part.strip(): out.append(dict(base, id=f'{n["id"]}:s{k}', head=head, text=part.strip()[:1500]))
+        L = rec.get("transcript") or []
+        for s in range(0, len(L), 7):
+            seg = L[s:s + 10]
+            txt = "\n".join((prof.user if l["speaker"].get("attribution") == "me" else (l["speaker"].get("name") or "Speaker")) + ": " + l["text"] for l in seg)
+            out.append(dict(base, id=f'{n["id"]}:t{s}', head=head, text=txt[:2500]))
+    return out
+
+def src_slack(prof, cfg, since):
+    tok = json_path(cfg["token_file"], cfg["xoxc_path"]); cookie = json_path(cfg["token_file"], cfg["xoxd_path"])
+    api = f'https://{cfg["workspace"]}/api/'; c = httpx.Client(timeout=40, cookies={"d": cookie}, headers={"User-Agent": "Mozilla/5.0"})
+    def call(m, **kw):
+        for i in range(4):
+            j = c.post(api + m, data={"token": tok, **kw}).json()
+            if j.get("error") == "ratelimited": time.sleep(2 + 2 * i); continue
+            return j
+        return {}
+    me = call("auth.test")["user_id"]; users = {}; cur = ""
+    while True:
+        j = call("users.list", limit=1000, cursor=cur)
+        users.update({u["id"]: u.get("real_name") or u.get("name") for u in j.get("members", [])})
+        cur = (j.get("response_metadata") or {}).get("next_cursor")
+        if not cur: break
+    oldest = str(datetime.fromisoformat(since).replace(tzinfo=timezone.utc).timestamp()); out = []
+    def add(ch_id, ch_name, m, thread):
+        txt = "\n".join(f'{users.get(t.get("user"), t.get("user"))}: {t.get("text","")[:800]}' for t in thread)[:3000]
+        if len(txt.split()) < 6: return
+        d = datetime.fromtimestamp(float(m["ts"]), tz=timezone.utc).strftime("%Y-%m-%d")
+        out.append(dict(id=f'slack:{ch_id}:{m["ts"]}', source="slack", date=d, title=f"Slack #{ch_name}", head=f"Slack #{ch_name} ({d})", text=txt,
+                        group=f'{ch_id}:{m.get("thread_ts", m["ts"])}', people=" ".join({(users.get(t.get("user")) or "").lower() for t in thread}), n_people=0,
+                        url=f'https://{cfg["workspace"]}/archives/{ch_id}/p{m["ts"].replace(".", "")}'))
+    for ch in cfg.get("channels", []):
+        name = (call("conversations.info", channel=ch).get("channel") or {}).get("name", ch); cur = ""
+        while True:
+            j = call("conversations.history", channel=ch, oldest=oldest, limit=200, cursor=cur)
+            for m in j.get("messages", []):
+                if m.get("subtype") in ("channel_join", "channel_leave"): continue
+                th = [m] + (call("conversations.replies", channel=ch, ts=m["ts"], limit=200).get("messages", [])[1:] if m.get("reply_count") else [])
+                add(ch, name, m, th)
+            cur = (j.get("response_metadata") or {}).get("next_cursor")
+            if not cur or not j.get("ok"): break
+    for q in (f"from:<@{me}> after:{since}", f"<@{me}> after:{since}"):
+        for page in range(1, 11):
+            j = call("search.messages", query=q, count=100, page=page, sort="timestamp"); ms = j.get("messages", {})
+            for x in ms.get("matches", []):
+                ch = x.get("channel", {}); add(ch.get("id"), ch.get("name") or "DM", x, [x])
+            if page >= (ms.get("paging") or {}).get("pages", 0): break
+    return out
+
+def adf(n):
+    if isinstance(n, dict): return (n.get("text") or "") + " ".join(adf(c) for c in n.get("content", []))
+    if isinstance(n, list): return " ".join(adf(c) for c in n)
+    return ""
+
+def src_jira(prof, cfg, since):
+    auth = base64.b64encode(f'{read_var(cfg["cred_file"], cfg["email_var"])}:{read_var(cfg["cred_file"], cfg["token_var"])}'.encode()).decode()
+    h = {"Authorization": "Basic " + auth, "Accept": "application/json", "Content-Type": "application/json"}; out = []; tok = None
+    while True:
+        body = {"jql": f'(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser()) AND updated >= "{since}" ORDER BY updated DESC',
+                "fields": ["summary", "status", "description", "updated", "assignee", "comment"], "maxResults": 100}
+        if tok: body["nextPageToken"] = tok
+        j = httpx.post(f'https://{cfg["site"]}/rest/api/3/search/jql', headers=h, json=body, timeout=60).json()
+        for it in j.get("issues", []):
+            f = it["fields"]; com = (f.get("comment") or {}).get("comments", [])[-4:]
+            txt = f'{it["key"]} {f["summary"]} [status: {f["status"]["name"]}; assignee: {(f.get("assignee") or {}).get("displayName")}]\n{adf(f.get("description"))[:1200]}\n' + \
+                  "\n".join(f'{c["author"]["displayName"]} ({c["updated"][:10]}): {adf(c["body"])[:400]}' for c in com)
+            out.append(dict(id=f'jira:{it["key"]}', source="jira", date=f["updated"][:10], title=f'Jira {it["key"]}', head=f'Jira {it["key"]} ({f["updated"][:10]})',
+                            text=txt[:2500], group=it["key"], people="", n_people=0, url=f'https://{cfg["site"]}/browse/{it["key"]}'))
+        tok = j.get("nextPageToken")
+        if not tok or j.get("isLast"): return out
+
+def src_gitlab(prof, cfg, since):
+    out = []
+    for page in range(1, 30):
+        r = subprocess.run(["glab", "api", f'merge_requests?author_username={cfg["username"]}&scope=all&updated_after={since}T00:00:00Z&per_page=100&page={page}'],
+                           capture_output=True, text=True, timeout=120)
+        arr = json.loads(r.stdout[r.stdout.find("["):]) if "[" in r.stdout else []
+        for m in arr:
+            ref = m["references"]["full"]; d = (m.get("merged_at") or m["updated_at"])[:10]
+            txt = f'MR {ref}: {m["title"]} [{m["state"]}{", merged " + m["merged_at"][:10] if m.get("merged_at") else ""}]\n{(m.get("description") or "")[:1500]}'
+            out.append(dict(id=f"gitlab:{ref}", source="gitlab", date=d, title=f"MR {ref}", head=f"MR {ref} ({d})", text=txt, group=ref, people="", n_people=0, url=m["web_url"]))
+        if len(arr) < 100: return out
+    return out
+
+SOURCES = {"granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
+
+# ---------- index ----------
+TOK = re.compile(r"[a-z0-9]+(?:-[0-9]+)?")
+STOP = set("the a an what did we i my me about for of to in on is was and when which last week how who".split())
+
+class Index:
+    def __init__(self, prof):
+        self.prof = prof; self.db = sqlite3.connect(os.path.join(prof.store, "index.sqlite"), check_same_thread=False)
+        self.db.execute("create table if not exists runs(source text primary key, last text)")
+        self.db.execute("create table if not exists items(id text primary key, hash text, source text, date text, title text, head text, text text, grp text, people text, n_people int, url text, emb blob)")
+        self.lock = threading.Lock(); self.status = {"last_refresh": None, "sources": {}, "errors": {}}; self.load()
+
+    def embed(self, texts):
+        out = []
+        for i in range(0, len(texts), 200):
+            r = httpx.post(f"{self.prof.base}/embeddings", headers={"Authorization": "Bearer " + self.prof.key},
+                           json={"model": self.prof.embed_model, "input": [t[:6000] for t in texts[i:i + 200]]}, timeout=120)
+            r.raise_for_status(); out += [d["embedding"] for d in r.json()["data"]]
+        a = np.array(out, dtype=np.float32); return a / np.linalg.norm(a, axis=1, keepdims=True)
+
+    def refresh(self):
+        for name, cfg in self.prof.p.get("sources", {}).items():
+            if not cfg.get("enabled", True): continue
+            last = dict(self.db.execute("select source, last from runs")).get(name)
+            since = self.prof.since if not last else max(self.prof.since, (date.fromisoformat(last[:10]) - timedelta(days=2)).isoformat())
+            started = datetime.now(timezone.utc).isoformat()
+            try:
+                items = SOURCES[name](self.prof, cfg, since)
+            except Exception as e:
+                self.status["errors"][name] = f"{type(e).__name__}: {e}"[:300]; continue
+            self.status["errors"].pop(name, None)
+            have = dict(self.db.execute("select id, hash from items where source in (?,?)", ("meeting" if name == "granola_archive" else name, name)))
+            new = []
+            for it in {x["id"]: x for x in items}.values():
+                h = hashlib.sha1((it["head"] + it["text"]).encode()).hexdigest()
+                if have.get(it["id"]) != h: new.append((it, h))
+            if new:
+                E = self.embed([f'{it["head"]}\n{it["text"]}' for it, _ in new])
+                with self.db:
+                    self.db.executemany("insert or replace into items values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                        [(it["id"], h, it["source"], it["date"], it["title"], it["head"], it["text"], it["group"], it["people"], it["n_people"], it["url"], E[k].tobytes()) for k, (it, h) in enumerate(new)])
+            with self.db: self.db.execute("insert or replace into runs values (?,?)", (name, started))
+            self.status["sources"][name] = {"fetched": len(items), "since": since, "embedded_now": len(new)}
+        self.status["last_refresh"] = datetime.now(timezone.utc).isoformat(); self.load()
+
+    def load(self):
+        rows = self.db.execute("select id, source, date, title, head, text, grp, people, n_people, url, emb from items").fetchall()
+        items = [dict(zip(["id", "source", "date", "title", "head", "text", "group", "people", "n_people", "url"], r[:10])) for r in rows]
+        E = np.vstack([np.frombuffer(r[10], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 1536), np.float32)
+        docs = [TOK.findall((x["head"] + " " + x["text"]).lower()) for x in items]
+        df = Counter(t for d in docs for t in set(d))
+        with self.lock:
+            self.items, self.E, self.tf, self.dl, self.df = items, E, [Counter(d) for d in docs], np.array([len(d) for d in docs] or [1]), df
+            self.avgdl = float(self.dl.mean()) if len(docs) else 1.0
+
+    def bm25(self, q):
+        s = np.zeros(len(self.items), np.float32); N = len(self.items)
+        for t in {t for t in TOK.findall(q.lower()) if t not in STOP}:
+            if t not in self.df: continue
+            idf = math.log(1 + (N - self.df[t] + .5) / (self.df[t] + .5))
+            for i, tf in enumerate(self.tf):
+                f = tf.get(t)
+                if f: s[i] += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * self.dl[i] / self.avgdl))
+        return s / (s.max() or 1)
+
+# ---------- ask ----------
+PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab). Today is {today}.
+Return JSON: {{"people":[first names, excluding {user}],"after":"YYYY-MM-DD|null","before":"YYYY-MM-DD|null",
+"sources":[subset of "meeting","slack","jira","gitlab" the question restricts to; empty = all],
+"intent":"when|latest|status|decision|summary|list|other","search":"<key terms>"}}
+"when" = asks when/how often. "latest" = last time / last meeting / most recent. "list" = asks which/what items."""
+ANSWER = """You are Wingman, answering {user}'s question from their work memory. Use ONLY the sources.
+Be direct. No hedging when the sources contain the answer.
+2-5 short bullets, most important first. Each bullet ends with [S#] and the date.
+If there is a time range, start with the window used in brackets, e.g. "(Dec 8–14)".
+For "list": include only items that match the topic and the window.
+For "when": list occurrences in date order (oldest first).
+Only say a named person said something if the source line shows that person as the speaker. Lines marked "Speaker" are unknown: write "someone said".
+If the sources do not answer it, say so in one line."""
+
+def llm(prof, model, system, user, json_mode=False, stream=False):
+    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    if model.startswith("gpt-5"): body["reasoning_effort"] = "none"
+    if json_mode: body["response_format"] = {"type": "json_object"}
+    h = {"Authorization": "Bearer " + prof.key}
+    if not stream:
+        r = httpx.post(f"{prof.base}/chat/completions", headers=h, json=body, timeout=60); r.raise_for_status()
+        return r.json()["choices"][0]["message"]["content"]
+    body["stream"] = True
+    def gen():
+        with httpx.stream("POST", f"{prof.base}/chat/completions", headers=h, json=body, timeout=60) as r:
+            for line in r.iter_lines():
+                if line.startswith("data: ") and not line.endswith("[DONE]"):
+                    d = json.loads(line[6:]); ch = d["choices"][0]["delta"].get("content") if d.get("choices") else None
+                    if ch: yield ch
+    return gen()
+
+def recency(d, today):
+    try: return 0.03 * max(0, 1 - (today - date.fromisoformat(d)).days / 60)
+    except Exception: return 0.0
+
+def retrieve(ix, q):
+    prof = ix.prof; today = date.today(); t0 = time.time()
+    pr = {}
+    th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, PARSE.format(user=prof.user, today=today), q, json_mode=True))); th.start()
+    qe = ix.embed([q])[0]; th.join(); pq = json.loads(pr.get("p") or "{}")
+    with ix.lock:
+        items, E = ix.items, ix.E
+        dense = E @ qe
+        sq = pq.get("search"); sq = " ".join(sq) if isinstance(sq, list) else (sq or "")
+        if sq.strip():
+            try: dense = np.maximum(dense, E @ ix.embed([sq.strip()])[0])
+            except Exception: pass
+        sc = dense + 0.15 * ix.bm25(q + " " + str(pq.get("search") or "")) + np.array([recency(x["date"], today) for x in items], np.float32)
+    ids = [i.lower() for i in re.findall(r"[A-Za-z]+-\d+|!\d+", q)]
+    ppl = [p.lower() for p in pq.get("people") or []]; srcs = set(pq.get("sources") or [])
+    def ok(x):
+        blob = (x["people"] + " " + x["head"] + " " + x["text"]).lower()
+        return ((not srcs or x["source"] in srcs) and (not pq.get("after") or x["date"] >= pq["after"]) and (not pq.get("before") or x["date"] <= pq["before"])
+                and all(p in blob for p in ppl) and all(t in blob for t in ids))
+    mask = np.array([ok(x) for x in items])
+    intent = pq.get("intent")
+    if intent == "latest" and ppl and (not srcs or "meeting" in srcs):
+        pool = [i for i in range(len(items)) if mask[i] and items[i]["source"] == "meeting" and all(p in items[i]["people"] for p in ppl)]
+        pool = [i for i in pool if items[i]["n_people"] == 2] or [i for i in pool if items[i]["n_people"] <= 3] or pool
+        if pool:
+            last = max(items[i]["date"] for i in pool); grp = {items[i]["group"] for i in pool if items[i]["date"] == last}
+            mask &= np.array([x["group"] in grp for x in items])
+    s2 = np.where(mask, sc, -9); order = [i for i in np.argsort(-s2) if s2[i] > -9]; found = bool(order)
+    if not found: order = list(np.argsort(-sc))
+    cap, k = (1, 14) if intent == "when" else (3, 10); best = s2[order[0]] if found else 0; per = {}; top = []
+    for i in order:
+        if intent == "when" and found and s2[i] < best - 0.15: break
+        g = items[i]["group"]
+        if per.get(g, 0) >= cap: continue
+        per[g] = per.get(g, 0) + 1; top.append(i)
+        if len(top) >= k: break
+    if intent in ("when", "list"): top.sort(key=lambda i: items[i]["date"])
+    return pq, [items[i] for i in top], found, time.time() - t0
+
+def answer(ix, q):
+    pq, srcs, found, t_ret = retrieve(ix, q)
+    note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
+    ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
+    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
+    return stream, sources, pq, t_ret
+
+# ---------- server ----------
+def serve(prof, port, refresh_minutes):
+    ix = Index(prof)
+    def loop():
+        while True:
+            try: ix.refresh()
+            except Exception as e: ix.status["errors"]["refresh"] = str(e)[:300]
+            time.sleep(refresh_minutes * 60)
+    threading.Thread(target=loop, daemon=True).start()
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            if self.path != "/health": self.send_error(404); return
+            body = json.dumps({"items": len(ix.items), "by_source": Counter(x["source"] for x in ix.items), **ix.status}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+        def do_POST(self):
+            if self.path != "/ask": self.send_error(404); return
+            q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}").get("q", "").strip()
+            if not q: self.send_error(400); return
+            t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q)
+            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers()
+            first = None
+            for ch in stream:
+                if first is None: first = time.time() - t0
+                self.wfile.write(ch.encode()); self.wfile.flush()
+            footer = {"sources": sources, "parse": pq, "t_retrieve_s": round(t_ret, 2), "t_first_word_s": round(first or 0, 2), "t_total_s": round(time.time() - t0, 2)}
+            self.wfile.write(("\n\n" + "\x1e" + json.dumps(footer)).encode())
+    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); ap.add_argument("--profile", required=True); ap.add_argument("--port", type=int, default=8787)
+    ap.add_argument("--refresh-minutes", type=int, default=60); ap.add_argument("--refresh-once", action="store_true")
+    a = ap.parse_args(); prof = Profile(a.profile)
+    if a.refresh_once:
+        ix = Index(prof); ix.refresh(); print(json.dumps({"items": len(ix.items), **ix.status}, default=str)); sys.exit(0)
+    serve(prof, a.port, a.refresh_minutes)
