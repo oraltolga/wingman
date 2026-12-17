@@ -58,7 +58,7 @@ final class Segmenter {
   let speaker: String; let tr: Transcriber; let onLine: ([String: Any]) -> Void
   var chunk: [Float] = []; var seg: [Float] = []; var pre: [Float] = []; var inSpeech = false
   var state: VadStreamState?; var cfg = VadSegmentationConfig.default
-  var clock = 0.0; var segStart = 0.0; let t0: Date
+  var clock = 0.0; var segStart = 0.0; let t0: Date; var lastArrival = Date()
   let queue: DispatchQueue
   init(speaker: String, tr: Transcriber, t0: Date, onLine: @escaping ([String: Any]) -> Void) {
     self.speaker = speaker; self.tr = tr; self.t0 = t0; self.onLine = onLine
@@ -66,7 +66,8 @@ final class Segmenter {
     cfg.minSilenceDuration = 0.45; cfg.minSpeechDuration = 0.25
   }
   func feed(_ s: [Float]) {
-    queue.async { self.chunk += s; while self.chunk.count >= 4096 { let c = Array(self.chunk.prefix(4096)); self.chunk.removeFirst(4096); self.process(c) } }
+    let arrived = Date()
+    queue.async { self.lastArrival = arrived; self.chunk += s; while self.chunk.count >= 4096 { let c = Array(self.chunk.prefix(4096)); self.chunk.removeFirst(4096); self.process(c) } }
   }
   private func process(_ c: [Float]) {
     let sem = DispatchSemaphore(value: 0)
@@ -89,9 +90,9 @@ final class Segmenter {
   private func emit() async {
     let s = seg; seg = []
     guard s.count > 4800, let (text, raw) = try? await tr.transcribe(s), !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-    let wall = Date().timeIntervalSince(t0)
+    let lag = Date().timeIntervalSince(lastArrival)
     onLine(["speaker": speaker, "start_s": (segStart * 100).rounded() / 100, "end_s": (clock * 100).rounded() / 100, "text": text, "raw": raw,
-            "lag_s": ((wall - clock) * 100).rounded() / 100, "ts": ISO8601DateFormatter().string(from: Date())])
+            "lag_s": (lag * 100).rounded() / 100, "ts": ISO8601DateFormatter().string(from: Date())])
   }
 }
 
@@ -108,7 +109,18 @@ final class SystemTap {
     err = AudioObjectGetPropertyData(tapID, &addr, 0, nil, &sz, &asbd)
     guard err == noErr, let f = AVAudioFormat(streamDescription: &asbd) else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "tap format \(err)"]) }
     fmt = f
+    // the default output device is the clock for the aggregate; without it the tap runs at the wrong rate
+    var outID = AudioObjectID(kAudioObjectUnknown); var osz = UInt32(MemoryLayout<AudioObjectID>.size)
+    var oaddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &oaddr, 0, nil, &osz, &outID)
+    var outUID: CFString = "" as CFString; var usz = UInt32(MemoryLayout<CFString>.size)
+    var uaddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    _ = withUnsafeMutablePointer(to: &outUID) { AudioObjectGetPropertyData(outID, &uaddr, 0, nil, &usz, $0) }
+    let ouid = outUID as String
+    FileHandle.standardError.write("tap format: \(f) · clock device: \(ouid)\n".data(using: .utf8)!)
     let agg: [String: Any] = [kAudioAggregateDeviceNameKey: "Wingman Tap", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+                              kAudioAggregateDeviceMainSubDeviceKey: ouid,
+                              kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: ouid]],
                               kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceIsStackedKey: false,
                               kAudioAggregateDeviceTapAutoStartKey: true,
                               kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]]]
@@ -175,10 +187,19 @@ final class SystemTap {
   private func words(_ t: String) -> Set<String> { Set(t.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 }) }
   private func write(_ l: [String: Any]) {
     let text = l["text"] as? String ?? ""; let w = words(text)
+    if text.split(separator: " ").count < 3 && !text.contains("?") { return }      // drop fragments ("Peace.", "It's it")
     if (l["speaker"] as? String) == "others" { recentOthers.append((Date(), w)); recentOthers = recentOthers.filter { Date().timeIntervalSince($0.0) < 20 } }
-    else if !w.isEmpty {   // speaker echo: my mic heard the meeting audio -> drop
-      for (_, o) in recentOthers where Double(w.intersection(o).count) / Double(w.count) > 0.6 { return }
+    else {   // hold my lines 3 s: if the meeting audio says the same, it was speaker echo -> drop
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        guard let self else { return }
+        for (_, o) in self.recentOthers where !w.isEmpty && Double(w.intersection(o).count) / Double(w.count) > 0.6 { return }
+        self.commit(l, text)
+      }
+      return
     }
+    commit(l, text)
+  }
+  private func commit(_ l: [String: Any], _ text: String) {
     if let d = try? JSONSerialization.data(withJSONObject: l, options: [.sortedKeys]) { out?.write(d + "\n".data(using: .utf8)!) }
     set("listening · last: \(l["speaker"] ?? "") \(String(text.prefix(40)))")
   }

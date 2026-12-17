@@ -240,7 +240,7 @@ class Index:
 PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab). Today is {today}.
 Return JSON: {{"people":[first names, excluding {user}],"after":"YYYY-MM-DD|null","before":"YYYY-MM-DD|null",
 "sources":[subset of "meeting","slack","jira","gitlab" the question restricts to; empty = all],
-"intent":"when|latest|status|decision|summary|list|other","search":"<key terms>","expand":["<2-4 alternative phrasings or names the same thing may be called, e.g. a project's full name, a form's other name>"]}}
+"intent":"when|latest|status|decision|summary|list|other","search":"<key terms>"}}
 "when" = asks when/how often. "latest" = last time / last meeting / most recent. "list" = asks which/what items."""
 ANSWER = """You are Wingman, answering {user}'s question from their work memory. Use ONLY the sources.
 Be direct. No hedging when the sources contain the answer.
@@ -300,7 +300,8 @@ def retrieve(ix, q):
         items, E = ix.items, ix.E
         dense = E @ qe
         sq = pq.get("search"); sq = " ".join(sq) if isinstance(sq, list) else (sq or "")
-        alts = [a for a in (pq.get("expand") or []) if isinstance(a, str) and a.strip()][:4]
+        gl_ = prof.p.get("glossary") or {}
+        alts = [v for k, v in gl_.items() if re.search(rf"\b{re.escape(k)}\b", q, re.I)][:3]   # local glossary expansion, no extra LLM time
         if sq.strip() or alts:
             try:
                 QE = ix.embed([x for x in [sq] + alts if x.strip()], query=True)
