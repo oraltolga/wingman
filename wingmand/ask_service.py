@@ -283,24 +283,54 @@ For "when": list occurrences in date order (oldest first).
 Only say a named person said something if the source line shows that person as the speaker. Lines marked "Speaker" are unknown: write "someone said".
 If the sources do not answer it, say so in one line."""
 
-def llm(prof, model, system, user, json_mode=False, stream=False, max_tokens=900):
+
+_usage_lock = threading.Lock()
+def log_usage(prof, model, kind, u):
+    """Append one model call's token usage (Anthropic usage object) to <store>/usage.jsonl."""
+    if not u: return
+    rec = {"ts": datetime.now(timezone.utc).isoformat(), "model": model, "kind": kind,
+           "in": u.get("input_tokens", 0), "out": u.get("output_tokens", 0),
+           "cache_read": u.get("cache_read_input_tokens", 0), "cache_write": u.get("cache_creation_input_tokens", 0)}
+    with _usage_lock: open(os.path.join(prof.store, "usage.jsonl"), "a").write(json.dumps(rec) + "\n")
+
+def usage_summary(prof, since=None, until=None):
+    p = os.path.join(prof.store, "usage.jsonl"); prices = prof.p.get("prices_usd_per_mtok") or {}
+    tot = {}
+    if os.path.exists(p):
+        for line in open(p):
+            r = json.loads(line)
+            if since and r["ts"] < since: continue
+            if until and r["ts"] > until: continue
+            t = tot.setdefault(r["model"], {"calls": 0, "in": 0, "out": 0})
+            t["calls"] += 1; t["in"] += r["in"] + r["cache_read"] + r["cache_write"]; t["out"] += r["out"]
+    usd = None
+    if prices and all(m in prices for m in tot):
+        usd = round(sum(t["in"] / 1e6 * prices[m]["in"] + t["out"] / 1e6 * prices[m]["out"] for m, t in tot.items()), 4)
+    return {"by_model": tot, "usd": usd, "prices_set": bool(prices)}
+
+def llm(prof, model, system, user, json_mode=False, stream=False, max_tokens=900, kind="llm"):
     if prof.provider == "anthropic":
         sysmsg = system + ("\nReply with ONE JSON object only. No prose, no code fences." if json_mode else "")
         body = {"model": model, "max_tokens": max_tokens, "system": [{"type": "text", "text": sysmsg, "cache_control": {"type": "ephemeral"}}],
                 "messages": [{"role": "user", "content": user}]}
         if not stream:
             r = prof.http.post(f"{prof.base}/messages", json=body, timeout=60); r.raise_for_status()
+            log_usage(prof, model, kind, r.json().get("usage"))
             txt = "".join(b.get("text", "") for b in r.json()["content"])
             if json_mode:
                 m = re.search(r"\{.*\}", txt, re.S); txt = m.group(0) if m else "{}"
             return txt
         body["stream"] = True
         def gen_a():
+            u = {}
             with prof.http.stream("POST", f"{prof.base}/messages", json=body, timeout=60) as r:
                 for line in r.iter_lines():
                     if line.startswith("data: "):
                         d = json.loads(line[6:])
-                        if d.get("type") == "content_block_delta" and d["delta"].get("type") == "text_delta": yield d["delta"]["text"]
+                        if d.get("type") == "message_start": u.update(d["message"].get("usage", {}))
+                        elif d.get("type") == "message_delta": u["output_tokens"] = d.get("usage", {}).get("output_tokens", u.get("output_tokens", 0))
+                        elif d.get("type") == "content_block_delta" and d["delta"].get("type") == "text_delta": yield d["delta"]["text"]
+            log_usage(prof, model, kind, u)
         return gen_a()
     body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     if model.startswith("gpt-5"): body["reasoning_effort"] = "none"
@@ -518,6 +548,7 @@ def llm_struct(prof, model, system, user, schema, name="result", max_tokens=1200
     body = {"model": model, "max_tokens": max_tokens, "system": system + f"\nReply by calling the {name} tool exactly once.", "messages": [{"role": "user", "content": user}],
             "tools": [{"name": name, "description": "Return the result.", "input_schema": schema}], "tool_choice": {"type": "auto"}}
     r = prof.http.post(f"{prof.base}/messages", json=body, timeout=120); r.raise_for_status()
+    log_usage(prof, model, name, r.json().get("usage"))
     for blk in r.json()["content"]:
         if blk.get("type") == "tool_use": return blk["input"]
     return {}
@@ -590,6 +621,10 @@ def build_recap(ix, fname=None):
     txt = "\n".join((prof.user if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", "") for x in lines)[-60000:]
     r = llm_struct(prof, prof.deep_model, RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
     r["file"] = f; r["lines"] = len(lines)
+    try:
+        st = datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone().astimezone(timezone.utc).isoformat()
+        r["usage"] = usage_summary(prof, st)
+    except Exception: pass
     od = os.path.join(prof.store, "recaps"); os.makedirs(od, exist_ok=True); json.dump(r, open(os.path.join(od, f.replace(".jsonl", ".json")), "w"), indent=1)
     return r
 
@@ -632,6 +667,10 @@ def serve(prof, port, refresh_minutes):
                     b = json.load(open(os.path.join(prof.store, "briefs", qs["event"] + ".json")))
                 else: b = latest_brief(prof)
                 out = json.dumps(b or {}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path.startswith("/usage"):
+                qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
+                out = json.dumps(usage_summary(prof, qs.get("since"), qs.get("until"))).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/now":
                 out = json.dumps(current_meeting(prof) or {}).encode()
