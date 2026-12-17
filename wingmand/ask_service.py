@@ -35,10 +35,13 @@ class Profile:
         self.p = json.load(open(os.path.expanduser(path)))
         self.store = os.path.expanduser(self.p["store"]); os.makedirs(self.store, exist_ok=True)
         m = self.p["models"]
-        self.base = m["base_url"]; self.key = read_var(m["key_file"], m["key_var"])
-        self.http = httpx.Client(timeout=120, headers={"Authorization": "Bearer " + self.key}, http2=False,
-                                 limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=300))
+        self.provider = m.get("provider", "anthropic")
+        self.key = read_var(m["key_file"], m["key_var"])
+        self.base = m.get("base_url", "https://api.anthropic.com/v1")
+        hdr = ({"x-api-key": self.key, "anthropic-version": "2023-06-01"} if self.provider == "anthropic" else {"Authorization": "Bearer " + self.key})
+        self.http = httpx.Client(timeout=120, headers=hdr, limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=300))
         self.embed_model, self.parse_model, self.answer_model = m["embed"], m["parse"], m["answer"]
+        self.deep_model = m.get("deep", m["answer"])
         self.user = self.p.get("user_name", "the user")
         self.since = self.p.get("since", (date.today() - timedelta(days=60)).isoformat())
 
@@ -147,10 +150,29 @@ class Index:
     def __init__(self, prof):
         self.prof = prof; self.db = sqlite3.connect(os.path.join(prof.store, "index.sqlite"), check_same_thread=False)
         self.db.execute("create table if not exists runs(source text primary key, last text)")
+        self.db.execute("create table if not exists meta(k text primary key, v text)")
         self.db.execute("create table if not exists items(id text primary key, hash text, source text, date text, title text, head text, text text, grp text, people text, n_people int, url text, emb blob)")
-        self.lock = threading.Lock(); self.status = {"last_refresh": None, "sources": {}, "errors": {}}; self.load()
+        self.lock = threading.Lock(); self.status = {"last_refresh": None, "sources": {}, "errors": {}}
+        self.reembed_if_model_changed(); self.load()
 
-    def embed(self, texts):
+    def reembed_if_model_changed(self):
+        cur = dict(self.db.execute("select k, v from meta")).get("embed_model")
+        if cur == self.prof.embed_model: return
+        rows = self.db.execute("select id, head, text from items").fetchall()
+        for i in range(0, len(rows), 256):
+            part = rows[i:i + 256]; E = self.embed([f"{h}\n{t}" for _, h, t in part])
+            with self.db: self.db.executemany("update items set emb = ? where id = ?", [(E[k].tobytes(), part[k][0]) for k in range(len(part))])
+        with self.db: self.db.execute("insert or replace into meta values ('embed_model', ?)", (self.prof.embed_model,))
+
+    _local = None
+    def embed(self, texts, query=False):
+        if self.prof.embed_model.startswith("local:"):
+            if Index._local is None:
+                from fastembed import TextEmbedding
+                Index._local = TextEmbedding(self.prof.embed_model[6:])
+            f = Index._local.query_embed if query else Index._local.embed
+            a = np.array(list(f([t[:4000] for t in texts])), dtype=np.float32)
+            return a / np.linalg.norm(a, axis=1, keepdims=True)
         out = []
         for i in range(0, len(texts), 200):
             r = self.prof.http.post(f"{self.prof.base}/embeddings",
@@ -197,7 +219,7 @@ class Index:
     def load(self):
         rows = self.db.execute("select id, source, date, title, head, text, grp, people, n_people, url, emb from items").fetchall()
         items = [dict(zip(["id", "source", "date", "title", "head", "text", "group", "people", "n_people", "url"], r[:10])) for r in rows]
-        E = np.vstack([np.frombuffer(r[10], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 1536), np.float32)
+        E = np.vstack([np.frombuffer(r[10], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 384), np.float32)
         docs = [TOK.findall((x["head"] + " " + x["text"]).lower()) for x in items]
         df = Counter(t for d in docs for t in set(d))
         with self.lock:
@@ -230,6 +252,24 @@ Only say a named person said something if the source line shows that person as t
 If the sources do not answer it, say so in one line."""
 
 def llm(prof, model, system, user, json_mode=False, stream=False):
+    if prof.provider == "anthropic":
+        sysmsg = system + ("\nReply with ONE JSON object only. No prose, no code fences." if json_mode else "")
+        body = {"model": model, "max_tokens": 900, "system": [{"type": "text", "text": sysmsg, "cache_control": {"type": "ephemeral"}}],
+                "messages": [{"role": "user", "content": user}]}
+        if not stream:
+            r = prof.http.post(f"{prof.base}/messages", json=body, timeout=60); r.raise_for_status()
+            txt = "".join(b.get("text", "") for b in r.json()["content"])
+            if json_mode:
+                m = re.search(r"\{.*\}", txt, re.S); txt = m.group(0) if m else "{}"
+            return txt
+        body["stream"] = True
+        def gen_a():
+            with prof.http.stream("POST", f"{prof.base}/messages", json=body, timeout=60) as r:
+                for line in r.iter_lines():
+                    if line.startswith("data: "):
+                        d = json.loads(line[6:])
+                        if d.get("type") == "content_block_delta" and d["delta"].get("type") == "text_delta": yield d["delta"]["text"]
+        return gen_a()
     body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     if model.startswith("gpt-5"): body["reasoning_effort"] = "none"
     if json_mode: body["response_format"] = {"type": "json_object"}
@@ -253,7 +293,7 @@ def retrieve(ix, q):
     prof = ix.prof; today = date.today(); t0 = time.time()
     pr = {}
     th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, PARSE.format(user=prof.user, today=today), q, json_mode=True))); th.start()
-    qe = ix.embed([q])[0]; t_emb = time.time() - t0; th.join(); pq = json.loads(pr.get("p") or "{}"); t_parse = time.time() - t0
+    qe = ix.embed([q], query=True)[0]; t_emb = time.time() - t0; th.join(); pq = json.loads(pr.get("p") or "{}"); t_parse = time.time() - t0
     with ix.lock:
         items, E = ix.items, ix.E
         dense = E @ qe
@@ -314,7 +354,7 @@ def answer(ix, q, depth="brief"):
     note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
     ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
     window = f'WINDOW USED: {pq.get("after")} to {pq.get("before")}\n' if pq.get("after") or pq.get("before") else ""
-    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    stream = llm(ix.prof, ix.prof.deep_model if depth == "deep" else ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 

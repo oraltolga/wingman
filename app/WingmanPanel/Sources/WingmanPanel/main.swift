@@ -132,8 +132,8 @@ struct IslandView: View {
   func setupStatusItem() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let b = statusItem.button {
-      let img = NSImage(systemSymbolName: "airplane", accessibilityDescription: "Wingman")
-      img?.isTemplate = true; b.image = img; b.toolTip = "Wingman (\(hotkeyLabel))"
+      let img = Bundle.main.image(forResource: "MenuBarIcon") ?? NSImage(systemSymbolName: "airplane", accessibilityDescription: "Wingman")
+      img?.size = NSSize(width: 18, height: 18); img?.isTemplate = true; b.image = img; b.toolTip = "Wingman (\(hotkeyLabel))"
     }
     let menu = NSMenu()
     let open = NSMenuItem(title: "Open Wingman  (\(hotkeyLabel))", action: #selector(menuOpen), keyEquivalent: ""); open.target = self

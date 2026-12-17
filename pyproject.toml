@@ -3,7 +3,11 @@ name = "wingman"
 version = "0.1.0"
 description = "Open-source macOS meeting copilot - background service"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "httpx>=0.27"]
+dependencies = [
+    "numpy>=1.26",
+    "httpx>=0.27",
+    "fastembed>=0.10.0",
+]
 
 [tool.uv]
 package = false
