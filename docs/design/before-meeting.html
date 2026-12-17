@@ -22,6 +22,7 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
 .card{background:var(--surface);border-radius:12px;padding:13px 14px;opacity:0;transform:translateY(8px)}
 .sheet.on .card{animation:in .34s cubic-bezier(.2,.9,.25,1) forwards}
 .sheet.on .card:nth-child(1){animation-delay:.05s}.sheet.on .card:nth-child(2){animation-delay:.1s}.sheet.on .card:nth-child(3){animation-delay:.15s}.sheet.on .card:nth-child(4){animation-delay:.2s}.sheet.on .card:nth-child(5){animation-delay:.25s}.sheet.on .card:nth-child(6){animation-delay:.3s}
+.sheet.on .stake{animation-delay:.04s}.sheet.on .grid:nth-of-type(1) .card{animation-delay:.12s}.sheet.on .grid:nth-of-type(2) .card{animation-delay:.2s}
 @keyframes in{to{opacity:1;transform:none}}
 .lbl{font-size:10px;letter-spacing:1.4px;font-weight:590;color:var(--t4);text-transform:uppercase;margin-bottom:7px;display:flex;justify-content:space-between}
 .card p{font-size:13.5px;line-height:1.5;color:var(--t1)}
@@ -31,6 +32,18 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
 .ib{font-size:11.5px;color:var(--t2);border:1px solid var(--b);border-radius:7px;padding:3px 8px;white-space:nowrap;cursor:pointer}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{background:#1f2023;border-radius:8px;padding:5px 9px;font-size:12px;color:var(--t2)}.chip b{color:var(--t1);font-weight:510}
 .wide{grid-column:1/3}
+.sub{font-size:14.5px;color:var(--t2);margin-top:4px;line-height:1.45;max-width:520px}
+.sec{font-size:11px;letter-spacing:1.6px;font-weight:590;color:var(--t3);text-transform:uppercase;margin:16px 4px 8px}
+.card.stake{background:#1f2023;padding:15px 16px}
+.card.stake p{font-size:15px}
+.card.move{background:#1a1b1e}
+.card.ctx{background:#121315}
+.card.ctx .li,.card.ctx .chip{color:var(--t3)}
+.card.ctx .li b{color:var(--t2)}
+.ic{font-style:normal;display:inline-flex;width:16px;height:16px;border-radius:5px;background:#2a2b2f;color:var(--t1);font-size:10px;align-items:center;justify-content:center;margin-right:7px;letter-spacing:0}
+.lbl span{display:inline-flex;align-items:center}
+.note{font-size:12px;color:var(--t3);font-weight:400}
+.head{align-items:flex-start;padding:4px 6px 14px}
 .foot{display:flex;justify-content:space-between;align-items:center;padding:12px 6px 2px;font-size:11.5px;color:var(--t4)}
 /* landed + next up */
 .duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -65,22 +78,27 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
 const W='<svg viewBox="0 0 100 100"><path d="M18 84 C 20 60, 28 44, 50 35 C 65 28, 80 21, 91 10 C 90 30, 78 45, 57 51 C 42 55, 29 63, 18 84 Z"/><path d="M27 83 C 31 69, 39 59, 55 55 C 65 52, 75 50, 85 43 C 81 57, 69 63, 55 65 C 44 66, 35 71, 27 83 Z"/><path d="M32 85 C 37 77, 45 73, 57 72 C 64 71, 71 71, 77 67 C 73 77, 65 81, 55 81 C 47 81, 39 82, 32 85 Z"/></svg>';
 const $=id=>document.getElementById(id);
 const brief=`
- <div class="head"><h2>Pilot planning review</h2><span class="meta">10:30–11:30 · Meet</span><span style="flex:1"></span>
-  <div class="ava"><span>AL</span><span>MR</span><span>JK</span><span>SP</span><span>+3</span></div></div>
+ <div class="head"><div style="flex:1"><h2>Pilot planning review</h2>
+   <div class="sub">Agree the pilot scope and the read-out date before goals lock on Friday.</div></div>
+  <div style="text-align:right"><div class="meta" style="margin-bottom:6px">10:30–11:30 · Meet · in 9 min</div>
+  <div class="ava" style="justify-content:flex-end"><span>AL</span><span>MR</span><span>JK</span><span>SP</span><span>+3</span></div></div></div>
+ <div class="card stake"><div class="lbl"><span><i class="ic">◎</i>Your stake</span></div><p>You own the measurement: tagging and the baseline. Watch for a target set before the baseline exists.</p></div>
+ <div class="sec">Your moves</div>
  <div class="grid">
-  <div class="card"><div class="lbl">In one line</div><p>Agree the pilot scope and the read-out date before goals lock on Friday.</p></div>
-  <div class="card"><div class="lbl">Your stake</div><p>You own the measurement: tagging and the baseline. Watch for a target set before the baseline exists.</p></div>
-  <div class="card"><div class="lbl">Raise <span>⌘C copies</span></div>
-   <div class="li"><span><b>Baseline first</b> · targets from Q2</span><span class="ib">Copy</span></div>
-   <div class="li"><span><b>Name the core systems</b> in the doc</span><span class="ib">Copy</span></div></div>
-  <div class="card"><div class="lbl">Open threads</div>
-   <div class="li"><span><b>Maya</b> asked who defines “active user” (doc comment, 2 days ago)</span></div>
-   <div class="li"><span><b>Alex</b>: pilot start blocked on access (Slack, yesterday)</span></div></div>
-  <div class="card"><div class="lbl">People · what they care about</div><div class="chips">
+  <div class="card move"><div class="lbl"><span><i class="ic">↑</i>Raise</span><span>⌘C copies</span></div>
+   <div class="li"><span><b>Baseline first</b><br><span class="note">Targets from Q2, once tagging exists</span></span><span class="ib">Copy</span></div>
+   <div class="li"><span><b>Name the core systems</b><br><span class="note">Anchor: “X% of core systems”</span></span><span class="ib">Copy</span></div></div>
+  <div class="card move"><div class="lbl"><span><i class="ic">?</i>Likely questions</span><span>answers ready</span></div>
+   <div class="li"><span><b>“When is the read-out?”</b><br><span class="note">End of March · onboarding play</span></span><span class="ib">Say it</span></div>
+   <div class="li"><span><b>“How do we measure it?”</b><br><span class="note">Play tag + baseline in Q1</span></span><span class="ib">Say it</span></div></div>
+ </div>
+ <div class="sec">Context</div>
+ <div class="grid">
+  <div class="card ctx"><div class="lbl"><span>Open threads</span></div>
+   <div class="li"><span><b>Maya</b> asked who defines “active user” · doc comment, 2 days ago</span></div>
+   <div class="li"><span><b>Alex</b>: pilot start blocked on access · Slack, yesterday</span></div></div>
+  <div class="card ctx"><div class="lbl"><span>People · what they care about</span></div><div class="chips">
    <span class="chip"><b>Alex</b> cost</span><span class="chip"><b>Maya</b> definitions</span><span class="chip"><b>Jon</b> timeline</span><span class="chip"><b>Sam</b> adoption</span></div></div>
-  <div class="card"><div class="lbl">Likely questions <span>answers ready</span></div>
-   <div class="li"><span>“When is the read-out?”</span><span class="ib">Say it</span></div>
-   <div class="li"><span>“How do we measure it?”</span><span class="ib">Say it</span></div></div>
  </div>
  <div class="foot"><span>From: invite · 1 doc (tables + 4 comments) · 2 Slack threads · last meeting with Maya, 12 Dec</span><span class="h"><span class="kbd">↩</span>start listening</span></div>`;
 function pill(html){ $('pill').innerHTML=W+html }
