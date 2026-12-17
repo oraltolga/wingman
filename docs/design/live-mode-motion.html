@@ -37,8 +37,25 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
 #atext .c{opacity:0;transition:opacity .12s}
 #actions{display:flex;gap:6px;margin-top:auto;opacity:0;transform:translateY(6px)}
 .btn{font-size:12px;color:var(--t2);border:1px solid var(--b);border-radius:7px;padding:5px 10px;background:transparent}
-#fu{font-size:12px;color:var(--t3);margin-top:10px;opacity:0}
-#fu b{color:var(--t2);font-weight:510}
+#fu{opacity:0}
+.chip{display:inline-flex;align-self:flex-start;gap:8px;align-items:center;margin:10px 0 12px;padding:6px 10px 6px 9px;border-radius:9px;background:#1d1e21;font-size:12.5px;color:var(--t2);cursor:pointer;transition:background .15s}
+.chip:hover{background:#25262a}
+.chip .arrow{color:var(--t4)}
+.pf{width:12px;height:12px;display:inline-flex;align-items:center;justify-content:center}
+.pf i{width:6px;height:6px;border-radius:50%;background:var(--t4);animation:pfp 1s ease-in-out infinite}
+@keyframes pfp{50%{opacity:.35}}
+.pf svg{width:12px;height:12px;stroke:var(--live);stroke-width:2;fill:none}
+.seg{display:inline-flex;background:#0d0e0f;border-radius:9px;padding:3px;gap:2px}
+.seg>span{position:relative;font-size:12px;font-weight:510;color:var(--t3);padding:5px 11px;border-radius:7px;cursor:pointer;transition:color .15s,background .15s}
+.seg>span.on{background:#2a2b2f;color:var(--t1)}
+.seg>span:hover:not(.on){color:var(--t2)}
+.ib{position:relative;width:30px;height:30px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .15s}
+.ib:hover{background:#25262a}
+.ib svg{width:17px;height:17px;fill:none;stroke:var(--t2);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+.ib.done svg{stroke:var(--live)}
+.sk{position:absolute;top:calc(100% + 6px);left:50%;transform:translateX(-50%) translateY(-3px);opacity:0;pointer-events:none;background:#000;transition:opacity .12s,transform .12s;white-space:nowrap}
+body.cmd .sk{opacity:1;transform:translateX(-50%) translateY(0)}
+.flash{background:#2a2b2f!important}
 #lat{font-family:"SF Mono",monospace;font-size:10.5px;color:var(--t4);margin-top:6px;min-height:14px}
 /* summary */
 #summary{position:absolute;bottom:-460px;left:50%;transform:translateX(-50%);width:640px;background:var(--panel);border:1px solid var(--b);border-radius:18px;padding:18px;z-index:6}
@@ -66,8 +83,14 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
   </div>
   <div id="sheet"><div id="sheetin">
    <div id="srcs"><div style="font-size:10px;letter-spacing:1.4px;font-weight:590;color:var(--t4);margin-bottom:8px">SOURCES</div></div>
-   <div id="answer"><div id="q"></div><div id="atext"></div><div id="fu"></div>
-    <div id="actions"><span class="btn" id="bCopy">Copy <span class="kbd">⌘C</span></span><span class="btn" id="bDeep">Deep <span class="kbd">⌘D</span></span><span class="btn" id="bNext">Ask next <span class="kbd">⇥</span></span><span style="flex:1"></span><span class="btn" id="bUp">👍 <span class="kbd">⌘↑</span></span><span class="btn" id="bDown">👎 <span class="kbd">⌘↓</span></span><span class="h" style="margin-left:6px"><span class="kbd">esc</span>close</span></div>
+   <div id="answer"><div id="q"></div><div id="atext"></div><div id="fu" class="chip" title="Ask this next (⇥)"></div>
+    <div id="actions">
+     <div class="seg" id="seg"><span class="on" data-d="brief">Brief<span class="kbd sk">⌘1</span></span><span data-d="say">Say it<span class="kbd sk">⌘2</span></span><span data-d="deep">Deep<span class="kbd sk">⌘3</span></span></div>
+     <span style="flex:1"></span>
+     <span class="ib" id="bCopy" title="Copy (⌘C)"><svg viewBox="0 0 20 20"><rect x="6.5" y="6.5" width="9" height="10" rx="2"/><path d="M4.5 13V5.5a2 2 0 0 1 2-2H12"/></svg><span class="kbd sk">⌘C</span></span>
+     <span class="ib" id="bUp" title="Helpful (⌘↑)"><svg viewBox="0 0 20 20"><path d="M7 9.5 9.6 4a1.6 1.6 0 0 1 2.9 1.2L12 8.5h3.4a1.6 1.6 0 0 1 1.6 1.9l-1 5a2 2 0 0 1-2 1.6H7z"/><path d="M4 9.5h3V17H4z"/></svg><span class="kbd sk">⌘↑</span></span>
+     <span class="ib" id="bDown" title="Not helpful (⌘↓)"><svg viewBox="0 0 20 20" style="transform:rotate(180deg)"><path d="M7 9.5 9.6 4a1.6 1.6 0 0 1 2.9 1.2L12 8.5h3.4a1.6 1.6 0 0 1 1.6 1.9l-1 5a2 2 0 0 1-2 1.6H7z"/><path d="M4 9.5h3V17H4z"/></svg><span class="kbd sk">⌘↓</span></span>
+    </div>
     <div id="lat"></div></div>
   </div></div>
  </div>
@@ -85,7 +108,7 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
  <button id="rm" onclick="RM=!RM;this.textContent=RM?'Reduce motion: on':'Reduce motion: off'">Reduce motion: off</button>
 </div>
 <div id="cap"></div>
-<div style="position:absolute;left:24px;bottom:64px;font-size:11.5px;color:var(--t4);z-index:9">Prototype: the real Wingman owns ⌥Space, so here press <span class="kbd">A</span> to ask.</div>
+<div style="position:absolute;left:24px;bottom:64px;font-size:11.5px;color:var(--t4);z-index:9">Prototype: the real Wingman owns ⌥Space, so here press <span class="kbd">A</span> to ask. Hold <span class="kbd">⌘</span> to see shortcuts.</div>
 <script>
 let RM=false, level=0, micLevel=null, state='idle', t0=performance.now(), timers=[];
 const $=id=>document.getElementById(id), F=[$('f1'),$('f2'),$('f3')];
@@ -146,13 +169,14 @@ function run(s){
     cap('<b>Medium signal</b> (no name, 1:1). The wing banks, the question slides out of it. Nothing opens. Press ⌥Space to take it.') }
   if(s==='asked'){ bankT=14; ghostOff(); $('ptext').textContent='You were asked'; $('ptext').style.color='var(--live)';
     after(RM?0:120,()=>{ pillWidth(760); openSheet() });
-    $('q').textContent='“Tolga, when is the pilot read-out planned?”'; hints([['esc','close']]);
+    $('q').textContent='“Tolga, when is the pilot read-out planned?”'; hints([['esc','close'],['⌘','shortcuts']]); document.querySelectorAll('#seg>span').forEach(s=>s.classList.toggle('on',s.dataset.d==='say'));
     sources([['Meeting · 14 Dec','Pilot planning'],['Jira · PIL-42','Read-out date'],['Slack · #pilot','Timeline post']],360);
     $('atext').innerHTML='<span style="color:var(--t4)">…</span>'; $('lat').textContent='sources 0.8 s';
     const end=stream('The read-out is planned for the end of March. We use the onboarding play, and the second read-out follows in June.',$('atext'),1300);
     after(1300,()=>$('lat').textContent='sources 0.8 s · first words 1.3 s');
     after(end+150,()=>{ $('actions').animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:220,fill:'forwards'});
-      $('fu').innerHTML='Likely next: <b>“Which accounts are in the holdout?”</b>'; $('fu').animate([{opacity:0},{opacity:1}],{duration:300,fill:'forwards'}) });
+      $('fu').innerHTML='<span class="arrow">↳</span>Which accounts are in the holdout?<span class="pf" id="pf"><i></i></span><span class="kbd" style="margin-left:2px">⇥</span>';
+      after(1100,()=>{ const pf=$('pf'); if(pf){ pf.innerHTML='<svg viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.5 9.5 3.5"/></svg>'; pf.title='Answer ready'; } }); $('fu').animate([{opacity:0,transform:'translateY(4px)'},{opacity:1,transform:'translateY(0)'}],{duration:260,fill:'forwards',easing:'cubic-bezier(.2,.9,.25,1)'}) });
     cap('<b>Strong signal.</b> The wing unfolds into the panel. Sources land first (0.8 s), then the words flow (1.3 s), then actions and the likely follow-up.') }
   if(s==='asked'){ requestAnimationFrame(fitPill) }
   if(s==='speak'){ $('ptext').style.color=''; $('ptext').textContent='“end of March · onboarding play”'; if(sheetOpen) closeSheet(); pillWidth(420); cap('<b>You start talking.</b> The wing folds the answer back into the pill — one glanceable line.') }
@@ -165,20 +189,32 @@ function closeSheet(){ sheetOpen=false; sheet(false); $('actions').style.opacity
 function ghostOff(){ const g=$('ghost'); if(g.style.maxWidth!=='0px'){ g.getAnimations().forEach(a=>a.cancel()); g.style.opacity=0; g.style.maxWidth='0px' } }
 function summaryOff(){ const sm=$('summary'); if(parseFloat(getComputedStyle(sm).bottom)>-400) spring(sm,140,-460,{prop:'bottom',fmt:v=>v+'px',response:.4,damping:.9}) }
 function flash(id,msg){ const b=$(id); if(b){ b.classList.add('flash'); setTimeout(()=>b.classList.remove('flash'),180) } if(msg) cap(msg) }
+function setDepth(d){ document.querySelectorAll('#seg>span').forEach(s=>s.classList.toggle('on',s.dataset.d===d)); cap(`<b>${d==='say'?'Say it':d[0].toUpperCase()+d.slice(1)}</b> · sources reused, answer re-flows in ~0.5 s.`);
+  if(state==='asked'){ const txt={brief:'End of March, onboarding play; second read-out in June.',say:'The read-out is planned for the end of March. We use the onboarding play, and the second read-out follows in June.',deep:'Read-out end of March (Jira PIL-42), onboarding play chosen 14 Dec. Holdout is 10% of eligible accounts, randomised by account. Second read-out in June. Open: final account list (Maya).'}[d]; stream(txt,$('atext'),80) } }
+document.querySelectorAll('#seg>span').forEach(s=>s.onclick=()=>setDepth(s.dataset.d));
+document.addEventListener('keyup',e=>{ if(e.key==='Meta'||e.key==='Control') document.body.classList.remove('cmd') });
+window.addEventListener('blur',()=>document.body.classList.remove('cmd'));
 document.addEventListener('keydown',e=>{
   const k=e.key, cmd=e.metaKey||e.ctrlKey;
+  if(k==='Meta'||k==='Control'){ document.body.classList.add('cmd'); return }
+  if(state==='asked'&&cmd&&['1','2','3'].includes(k)){ e.preventDefault(); setDepth(['brief','say','deep'][+k-1]); return }
   if((e.altKey && e.code==='Space') || (!cmd && (k==='a'||k==='A'))){ e.preventDefault(); if(state==='speak'){ run('asked') } else if(state==='idle'||state==='listen'){ run('asked') } return }
   if(k==='Escape'){ if(state==='ghost') run('listen'); else if(state==='asked') run('listen'); return }
   if(k==='Enter'){ if(state==='ghost') run('asked'); else if(state==='end') flash('bDraft','<b>↩</b> opens the full summary.'); return }
   if(state==='asked'){
     if(cmd&&k.toLowerCase()==='c'){ e.preventDefault(); flash('bCopy','<b>⌘C</b> copied the answer.') }
-    if(cmd&&k.toLowerCase()==='d'){ e.preventDefault(); flash('bDeep','<b>⌘D</b> switches to Deep (sources reused, ~0.5 s).') }
-    if(k==='Tab'){ e.preventDefault(); flash('bNext','<b>⇥</b> asks the likely next question.') }
-    if(cmd&&k==='ArrowUp'){ e.preventDefault(); flash('bUp','<b>👍</b> saved to your eval set.') }
-    if(cmd&&k==='ArrowDown'){ e.preventDefault(); flash('bDown','<b>👎</b> saved to your eval set.') }
+    if(cmd&&k.toLowerCase()==='d'){ e.preventDefault(); setDepth('deep') }
+    if(k==='Tab'){ e.preventDefault(); askNext() }
+    if(cmd&&k==='ArrowUp'){ e.preventDefault(); $('bUp').classList.add('done'); $('bDown').classList.remove('done'); cap('<b>Helpful</b> · saved to your eval set.') }
+    if(cmd&&k==='ArrowDown'){ e.preventDefault(); $('bDown').classList.add('done'); $('bUp').classList.remove('done'); cap('<b>Not helpful</b> · saved to your eval set.') }
   }
   if(state==='end'&&cmd&&k.toLowerCase()==='c'){ e.preventDefault(); flash('bDraft','<b>⌘C</b> copied the draft.') }
 });
+document.addEventListener('click',e=>{ const id=e.target.closest('.ib,.chip')?.id; if(id==='bCopy') flash('bCopy','<b>Copied.</b>'); if(id==='bUp'){ $('bUp').classList.add('done'); $('bDown').classList.remove('done') } if(id==='bDown'){ $('bDown').classList.add('done'); $('bUp').classList.remove('done') } if(id==='fu') askNext() });
+function askNext(){ const ready=$('pf')&&$('pf').querySelector('svg');
+  $('q').textContent='↳ “Which accounts are in the holdout?”'; $('fu').style.opacity=0;
+  if(ready){ stream('About 10% of eligible accounts, randomised by account and fixed until the March read-out. Maya owns the final list.',$('atext'),0); cap('<b>⇥</b> answer was prefetched → instant.') }
+  else { $('atext').innerHTML='<span style="color:var(--t4)">…</span>'; stream('About 10% of eligible accounts, randomised by account and fixed until the March read-out. Maya owns the final list.',$('atext'),900); cap('<b>⇥</b> not prefetched yet → normal speed.') } }
 function scenario(){ const seq=[['idle',0],['listen',1200],['ghost',4200],['listen',7600],['asked',9400],['speak',15500],['listen',18500],['end',21500]];
   seq.forEach(([s,t])=>setTimeout(()=>run(s),t)) }
 $('ghost').style.maxWidth='0px'; run('idle');
