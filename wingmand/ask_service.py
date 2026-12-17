@@ -140,7 +140,37 @@ def src_gitlab(prof, cfg, since):
         if len(arr) < 100: return out
     return out
 
-SOURCES = {"granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
+
+def src_wingman_live(prof, cfg, since):
+    """Wingman's own live transcripts (store/live/*.jsonl). One session per file; title from the matching brief if any."""
+    d = os.path.join(prof.store, "live"); out = []
+    if not os.path.isdir(d): return out
+    briefs = []
+    bd = os.path.join(prof.store, "briefs")
+    if os.path.isdir(bd):
+        for f in os.listdir(bd):
+            try: b = json.load(open(os.path.join(bd, f))); briefs.append((datetime.fromisoformat(b["start"]), b))
+            except Exception: pass
+    for f in sorted(os.listdir(d)):
+        if not f.endswith(".jsonl"): continue
+        try: st = datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone()
+        except Exception: continue
+        if st.date().isoformat() < since: continue
+        lines = [json.loads(l) for l in open(os.path.join(d, f)) if l.strip()]
+        if not lines: continue
+        match = min(briefs, key=lambda x: abs((x[0] - st).total_seconds()), default=None)
+        b = match[1] if match and abs((match[0] - st).total_seconds()) < 45 * 60 else None
+        title = (b or {}).get("title") or f"Wingman session {st.strftime('%H:%M')}"
+        names = " ".join(p.get("name", "") for p in (b or {}).get("people", [])).lower()
+        head = f"{title} ({st.date().isoformat()}; live transcript by Wingman)"
+        for s in range(0, len(lines), 8):
+            seg = lines[s:s + 10]
+            txt = "\n".join((prof.user if x.get("speaker") == "me" else "Them") + ": " + x.get("text", "") for x in seg)
+            out.append(dict(id=f"live:{f}:{s}", source="meeting", date=st.date().isoformat(), title=title, head=head, text=txt[:2500],
+                            group=f"live:{f}", people=names, n_people=(b or {}).get("attendees", 0) or 0, url=None))
+    return out
+
+SOURCES = {"wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
 
 # ---------- index ----------
 TOK = re.compile(r"[a-z0-9]+(?:-[0-9]+)?")
@@ -191,7 +221,8 @@ class Index:
             except Exception as e:
                 self.status["errors"][name] = f"{type(e).__name__}: {e}"[:300]; continue
             self.status["errors"].pop(name, None)
-            have = dict(self.db.execute("select id, hash from items where source in (?,?)", ("meeting" if name == "granola_archive" else name, name)))
+            have = dict(self.db.execute("select id, hash from items where id like ?", ("live:%",))) if name == "wingman_live" else \
+                   dict(self.db.execute("select id, hash from items where source in (?,?)", ("meeting" if name == "granola_archive" else name, name)))
             new = []
             for it in {x["id"]: x for x in items}.values():
                 h = hashlib.sha1((it["head"] + it["text"]).encode()).hexdigest()
