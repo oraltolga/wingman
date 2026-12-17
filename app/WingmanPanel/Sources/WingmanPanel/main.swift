@@ -71,7 +71,7 @@ struct IslandView: View {
         TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
           .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
           .onSubmit { m.ask() }
-        Text("⌃⌥→ next screen · esc").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
+        Text("⌥Space · esc").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
       }
       .padding(.horizontal, 14).frame(width: 740, height: 38)
       .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 19))
@@ -169,7 +169,6 @@ struct IslandView: View {
     panel = p
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
       if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }
-      if e.keyCode == UInt16(kVK_RightArrow) && e.modifierFlags.contains([.control, .option]) { self?.nextScreen(); return nil }
       return e }
     registerHotKey()
     setupStatusItem()
@@ -219,7 +218,14 @@ struct IslandView: View {
   func hide() {
     NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 0 }, completionHandler: { MainActor.assumeIsolated { self.panel.orderOut(nil) } })
   }
-  func toggle() { panel.isVisible && panel.alphaValue > 0.5 ? hide() : show() }
+  // One key: open where the mouse is; if open on another screen, move it there; otherwise close.
+  func toggle() {
+    let open = panel.isVisible && panel.alphaValue > 0.5
+    if !open { show(); return }
+    let mouseScreen = targetScreen()
+    let panelScreen = NSScreen.screens.first(where: { NSMouseInRect(NSPoint(x: panel.frame.midX, y: panel.frame.midY), $0.frame, false) })
+    if screenChoice == "mouse" && panelScreen != mouseScreen { place(); panel.makeKeyAndOrderFront(nil) } else { hide() }
+  }
   func registerHotKey() {
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
