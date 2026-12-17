@@ -23,6 +23,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Wingman transcribes your side of meetings on this Mac. No audio is stored.</string>
+  <key>NSAudioCaptureUsageDescription</key><string>Wingman transcribes the meeting audio on this Mac. No audio is stored.</string>
 </dict></plist>
 PLIST
 codesign --force --deep -s - "$APP" >/dev/null

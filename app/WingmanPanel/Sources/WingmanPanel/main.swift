@@ -128,6 +128,13 @@ struct IslandView: View {
   var statusItem: NSStatusItem!
   var hotkeyLabel = "none"
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
+  let listener = Listener()
+  let listenItem = NSMenuItem(title: "Start listening", action: nil, keyEquivalent: "")
+  let listenStatus = NSMenuItem(title: "Listen: idle", action: nil, keyEquivalent: "")
+  @objc func toggleListen() {
+    if listener.running { listener.stop(); listenItem.title = "Start listening" }
+    else { listenItem.title = "Stop listening"; Task { await listener.start() } }
+  }
 
   func setupStatusItem() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -140,6 +147,9 @@ struct IslandView: View {
     menu.addItem(open)
     let scr = NSMenuItem(title: "Show on", action: nil, keyEquivalent: ""); scr.submenu = screenMenu; rebuildScreenMenu(); menu.addItem(scr)
     NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { self.rebuildScreenMenu() } }
+    listenItem.action = #selector(toggleListen); listenItem.target = self
+    listener.onStatus = { [weak self] s in DispatchQueue.main.async { self?.listenStatus.title = "Listen: " + s } }
+    menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     menu.addItem(.separator()); menu.addItem(healthItem)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)
@@ -173,6 +183,7 @@ struct IslandView: View {
     registerHotKey()
     setupStatusItem()
     let args = CommandLine.arguments
+    if args.contains("--listen") { listenItem.title = "Stop listening"; Task { await listener.start() } }
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
       show(); m.question = args[i + 1]
       if let j = args.firstIndex(of: "--depth"), j + 1 < args.count { m.depth = args[j + 1] }
