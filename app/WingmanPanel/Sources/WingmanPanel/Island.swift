@@ -31,7 +31,7 @@ struct WingView: View {
 }
 
 // ---------- live state ----------
-enum Phase: Equatable { case idle, listening, ghost, asked, folded, landed }
+enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed }
 @MainActor final class Live: ObservableObject {
   @Published var phase: Phase = .idle
   @Published var level: Double = 0
@@ -43,6 +43,7 @@ enum Phase: Equatable { case idle, listening, ghost, asked, folded, landed }
   @Published var nextQ = ""; @Published var nextReady = false
   var nextAnswer = ""; var nextSources: [Source] = []
   @Published var log: [(String, String)] = []
+  @Published var brief: Brief?; @Published var showBrief = false
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   func spring(_ r: Double = 0.38, _ d: Double = 0.82) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: r, dampingFraction: d) }
   func doBank(_ deg: Double) {
@@ -75,12 +76,14 @@ struct IconBtn: View {
 struct IslandView: View {
   @ObservedObject var m: Model; @ObservedObject var live: Live
   var onNext: () -> Void = {}; var onFeedback: (Bool) -> Void = { _ in }
+  var onSay: (BriefQ) -> Void = { _ in }; var onCopyText: (String) -> Void = { _ in }
   @FocusState var focused: Bool
   @State var vote: Int = 0
   var sheetOpen: Bool { live.phase == .asked || (live.phase == .idle && !m.question.isEmpty) || m.manual }
   var title: String {
     switch live.phase {
     case .idle: return "Wingman"
+    case .pre: return "Next · " + (live.brief?.title ?? "meeting")
     case .listening, .ghost: return "Listening"
     case .asked: return m.asked ? "You were asked" : "Wingman"
     case .folded: return live.folded
@@ -90,13 +93,16 @@ struct IslandView: View {
   var body: some View {
     VStack(spacing: 8) {
       pill
-      if sheetOpen { sheet.transition(live.reduceMotion ? .opacity : .asymmetric(
+      if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
+          insertion: .scale(scale: 0.97, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)), removal: .opacity)) }
+      else if sheetOpen { sheet.transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.96, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)),
           removal: .scale(scale: 0.98, anchor: .top).combined(with: .opacity))) }
       if live.phase == .landed { summary.transition(.move(edge: .bottom).combined(with: .opacity)) }
       Spacer(minLength: 0)
     }
-    .frame(width: 800, height: 520, alignment: .top)
+    .frame(width: 880, height: 700, alignment: .top)
+    .animation(live.spring(0.42, 0.8), value: live.showBrief)
     .animation(live.spring(0.42, 0.8), value: sheetOpen)
     .animation(live.spring(), value: live.phase)
   }
@@ -105,8 +111,14 @@ struct IslandView: View {
     HStack(spacing: 12) {
       WingView(spread: live.phase == .idle || live.phase == .landed ? 0 : 0.15 + live.level * 0.85, bank: live.bank, color: C1)
         .frame(width: 26, height: 26).animation(live.reduceMotion ? nil : .interpolatingSpring(stiffness: 170, damping: 14), value: live.level)
-      Text(title).font(.system(size: 13.5, weight: .medium)).foregroundColor(m.asked && live.phase == .asked ? LIVE : C1).lineLimit(1)
-      if live.phase != .idle && live.phase != .landed {
+      Text(title).font(.system(size: 13.5, weight: .medium)).foregroundColor(m.asked && live.phase == .asked ? LIVE : C1).lineLimit(1).truncationMode(.tail).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: title.count < 44, vertical: false)
+      if live.phase == .pre, let d = live.brief?.startDate {
+        TimelineView(.periodic(from: .now, by: 20)) { ctx in
+          let mins = Int(d.timeIntervalSince(ctx.date) / 60)
+          Text(mins > 0 ? "in \(mins) min" : "now").font(.system(size: 12.5)).foregroundColor(C3) }
+        Text("● brief ready").font(.system(size: 12.5)).foregroundColor(LIVE)
+      }
+      if live.phase != .idle && live.phase != .landed && live.phase != .pre {
         Circle().fill(LIVE).frame(width: 7, height: 7)
         if let s = live.startedAt {
           TimelineView(.periodic(from: .now, by: 1)) { ctx in
@@ -135,6 +147,7 @@ struct IslandView: View {
   @ViewBuilder var hints: some View {
     switch live.phase {
     case .idle: if sheetOpen { Hint(k: "esc", l: "close") } else { Hint(k: "⌥Space", l: "open") }
+    case .pre: if live.showBrief { HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "↩", l: "start listening") } } else { Hint(k: "⌥Space", l: "brief") }
     case .listening: Hint(k: "⌥Space", l: "ask")
     case .ghost: Hint(k: "⌥Space", l: "take it")
     case .asked: HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "⌘", l: "shortcuts") }

@@ -463,6 +463,7 @@ def find_event(prof, tok, event_id=None, within_min=15):
 
 BRIEF = """You prepare {user} for a meeting that starts soon. {user}'s role: {role}
 Use ONLY the material given. Be concrete, short, simplified technical English.
+Address {user} directly as "you" (second person). Never write "{user}" or "he/she".
 Return ONE JSON object:
 {{"purpose": "<1 sentence>",
  "your_stake": "<1-2 sentences: what {user} owns or must watch>",
@@ -470,6 +471,23 @@ Return ONE JSON object:
  "people": [{{"name": "...", "cares_about": "<few words>"}} ...max 6],
  "raise": [{{"point": "<short>", "why": "<1 sentence>", "comment": "<ready-to-paste doc comment or message, 1-3 sentences>", "anchor": "<exact phrase in the doc, or empty>"}} ...max 4],
  "likely_questions": [{{"q": "<question someone may ask {user}>", "say": "<2-3 sentences {user} can say>", "deep": "<evidence + sources in 2-4 bullets>"}} ...max 5]}}"""
+
+BRIEF_SCHEMA = {"type": "object", "properties": {
+  "purpose": {"type": "string"}, "your_stake": {"type": "string"},
+  "open_threads": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+  "people": {"type": "array", "maxItems": 6, "items": {"type": "object", "properties": {"name": {"type": "string"}, "cares_about": {"type": "string"}}, "required": ["name", "cares_about"]}},
+  "raise": {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {"point": {"type": "string"}, "why": {"type": "string"}, "comment": {"type": "string"}, "anchor": {"type": "string"}}, "required": ["point", "why", "comment"]}},
+  "likely_questions": {"type": "array", "maxItems": 5, "items": {"type": "object", "properties": {"q": {"type": "string"}, "say": {"type": "string"}, "deep": {"type": "string"}}, "required": ["q", "say"]}}},
+  "required": ["purpose", "your_stake", "raise", "likely_questions"]}
+
+def llm_struct(prof, model, system, user, schema, name="result", max_tokens=12000):
+    """Structured output via Anthropic tool use: always returns a dict that matches the schema."""
+    body = {"model": model, "max_tokens": max_tokens, "system": system + f"\nReply by calling the {name} tool exactly once.", "messages": [{"role": "user", "content": user}],
+            "tools": [{"name": name, "description": "Return the result.", "input_schema": schema}], "tool_choice": {"type": "auto"}}
+    r = prof.http.post(f"{prof.base}/messages", json=body, timeout=120); r.raise_for_status()
+    for blk in r.json()["content"]:
+        if blk.get("type") == "tool_use": return blk["input"]
+    return {}
 
 def build_brief(ix, event_id=None):
     prof = ix.prof; tok = google_token(prof)
@@ -499,9 +517,8 @@ def build_brief(ix, event_id=None):
     ctx = "\n\n".join(parts + ["## SLACK\n" + "\n".join(f"[{x['date']}] {x['text'][:800]}" for x in hits),
                                "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
     user_msg = f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
-    raw = llm(prof, prof.deep_model, BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, json_mode=True, max_tokens=4000)
-    try: b = json.loads(raw)
-    except Exception: b = {"purpose": raw[:300]}
+    try: b = llm_struct(prof, prof.deep_model, BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
+    except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}
     b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
     d = os.path.join(prof.store, "briefs"); os.makedirs(d, exist_ok=True)
     json.dump(b, open(os.path.join(d, ev["id"] + ".json"), "w"), indent=1)
@@ -529,10 +546,20 @@ def serve(prof, port, refresh_minutes):
             time.sleep(refresh_minutes * 60)
     threading.Thread(target=loop, daemon=True).start()
     def brief_loop():
-        done = set()
+        done = set(); batch_day = None
+        lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
         while True:
             try:
-                tok = google_token(prof); ev = find_event(prof, tok, None, within_min=11)
+                tok = google_token(prof); now_local = datetime.now()
+                # morning batch: all of today's meetings with 2+ people
+                if batch_at and now_local.strftime("%H:%M") >= batch_at and batch_day != now_local.date():
+                    batch_day = now_local.date(); end = datetime.now(timezone.utc).replace(hour=23, minute=59)
+                    ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
+                                   params={"timeMin": datetime.now(timezone.utc).isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
+                    for e in ev.get("items", []):
+                        if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= 2: build_brief(ix, e["id"])
+                # refresh shortly before each meeting
+                ev = find_event(prof, tok, None, within_min=lead + 1)
                 if ev and ev.get("id") not in done:
                     done.add(ev["id"]); build_brief(ix, ev["id"])
             except Exception as e: ix.status["errors"]["brief"] = str(e)[:200]
@@ -543,7 +570,10 @@ def serve(prof, port, refresh_minutes):
         def do_GET(self):
             if self.path.startswith("/brief"):
                 qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
-                b = build_brief(ix, qs.get("event")) if qs.get("build") == "1" else latest_brief(prof)
+                if qs.get("build") == "1": b = build_brief(ix, qs.get("event"))
+                elif qs.get("event") and re.fullmatch(r"[A-Za-z0-9_\-]+", qs["event"]) and os.path.exists(os.path.join(prof.store, "briefs", qs["event"] + ".json")):
+                    b = json.load(open(os.path.join(prof.store, "briefs", qs["event"] + ".json")))
+                else: b = latest_brief(prof)
                 out = json.dumps(b or {}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/now":

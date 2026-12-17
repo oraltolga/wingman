@@ -73,7 +73,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     let p = NSEvent.mouseLocation
     return NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
   }
-  func place() { let f = targetScreen().visibleFrame; panel.setFrameOrigin(NSPoint(x: f.midX - 400, y: f.maxY - 520 - 6)) }
+  func place() { let f = targetScreen().visibleFrame; panel.setFrameOrigin(NSPoint(x: f.midX - 440, y: f.maxY - 700 - 6)) }
   func surface(key: Bool) {
     if !panel.isVisible { place(); panel.alphaValue = 1 }
     if key { panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) } else { panel.orderFrontRegardless() }
@@ -81,17 +81,18 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   func hideIfIdle() { if live.phase == .idle { panel.orderOut(nil) } }
 
   func applicationDidFinishLaunching(_ n: Notification) {
-    let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 520), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 880, height: 700), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .statusBar
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
     p.hidesOnDeactivate = false
-    p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) }))
+    p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
+      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }))
     panel = p
     m.onDone = { [weak self] in self?.afterAnswer() }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
     registerHotKey(); setupStatusItem()
-    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting() } }; refreshMeeting()
+    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting(); self.refreshBrief() } }; refreshMeeting(); refreshBrief()
     let args = CommandLine.arguments
     if args.contains("--listen") { toggleListen() }
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
@@ -106,7 +107,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
-    case kVK_Escape: close(); return nil
+    case kVK_Escape: if live.showBrief { withAnimation(live.spring()) { live.showBrief = false }; dismissedBrief = live.brief?.event_id; if live.phase == .pre { set(.idle); hideIfIdle() }; return nil }; close(); return nil
+    case kVK_Return where live.showBrief: withAnimation(live.spring()) { live.showBrief = false }; if !listener.running { toggleListen() }; return nil
     case kVK_Tab where !live.nextQ.isEmpty && sheetOpen: askNext(); return nil
     case kVK_ANSI_1 where cmd: m.depth = "brief"; m.ask(); return nil
     case kVK_ANSI_2 where cmd: m.depth = "say"; m.ask(); return nil
@@ -127,7 +129,9 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   // ----- hotkey: one key -----
   func hotkey() {
     switch live.phase {
+    case .pre: withAnimation(live.spring()) { live.showBrief.toggle() }; surface(key: true)
     case .idle:
+      if live.brief != nil && !m.manual && briefIsCurrent { set(.pre); withAnimation(live.spring()) { live.showBrief = true }; surface(key: true); return }
       if panel.isVisible && m.manual { close() } else { m.manual = true; m.asked = false; m.question = ""; m.answer = ""; m.sources = []; surface(key: true) }
     case .listening: m.manual = true; m.asked = false; m.question = ""; m.answer = ""; m.sources = []; set(.idle); surface(key: true)
     case .ghost: takeGhost()
@@ -146,6 +150,32 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       DispatchQueue.main.async { self.meetingSize = n }
     }.resume()
   }
+  // ----- brief -----
+  var dismissedBrief: String?
+  var briefIsCurrent: Bool { guard let d = live.brief?.startDate else { return false }; let s = d.timeIntervalSinceNow; return s < 20 * 60 && s > -120 * 60 }
+  func refreshBrief() {
+    let ev = ProcessInfo.processInfo.environment["WINGMAN_DEMO_EVENT"].map { "?event=" + $0 } ?? ""
+    URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/brief" + ev)!) { d, _, _ in
+      guard let d, let b = try? JSONDecoder().decode(Brief.self, from: d), b.event_id != nil, b.error == nil else { return }
+      DispatchQueue.main.async {
+        self.live.brief = b
+        if self.live.phase == .idle && !self.m.manual && self.briefIsCurrent && b.event_id != self.dismissedBrief,
+           let s = b.startDate?.timeIntervalSinceNow, s > 0 { self.set(.pre); self.surface(key: false) }   // the pill only, never steals focus
+      }
+    }.resume()
+  }
+  func words(_ t: String) -> Set<String> { Set(t.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 3 }) }
+  func preparedMatch(_ text: String) -> BriefQ? {
+    let w = words(text); guard !w.isEmpty else { return nil }
+    return (live.brief?.likely_questions ?? []).map { ($0, Double(words($0.q).intersection(w).count) / Double(max(1, min(w.count, words($0.q).count)))) }
+      .filter { $0.1 >= 0.5 }.max { $0.1 < $1.1 }?.0
+  }
+  func sayPrepared(_ q: BriefQ) {
+    withAnimation(live.spring()) { live.showBrief = false }
+    m.depth = "say"; m.asked = false; m.manual = true; m.show(q.q, q.say, []); m.status = "prepared in the brief · instant"
+    if live.phase == .pre { set(.idle) }; surface(key: true)
+  }
+
   func askedScore(_ text: String) -> Double {
     let t = " " + text.lowercased() + " "
     let qWords = ["what", "when", "how", "why", "who", "where", "which", "can", "could", "would", "will", "do", "does", "did", "is", "are", "should"]
@@ -164,7 +194,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 8 {   // a new strong question replaces the current one
       lastTrigger = Date(); live.doBank(14)
       m.question = text; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false
-      set(.asked); surface(key: false); m.ask()
+      set(.asked); surface(key: false)
+      if let p = preparedMatch(text) { m.show(text, p.say, []); m.status = "prepared in the brief · instant"; afterAnswer() } else { m.ask() }
     } else if s >= 0.5, live.phase == .listening {
       live.doBank(9); withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
       ghostTimer?.invalidate(); ghostTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
@@ -211,7 +242,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       set(.landed); surface(key: false)
       DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if self.live.phase == .landed { self.set(.idle); self.hideIfIdle() } }
     } else {
-      listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date()
+      listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date(); live.showBrief = false
       set(.listening); surface(key: false)
       Task { await listener.start() }
     }
@@ -222,6 +253,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     case "listening": set(.listening); surface(key: false)
     case "ghost": live.ghost = "what did we decide about the onboarding form?"; set(.ghost); surface(key: false)
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
+    case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
     case "landed": live.log = [("When is the holdout read-out planned?", "End of March"), ("What did we decide about the form?", "v2 is live")]; set(.landed); surface(key: false)
     default: break
     }
