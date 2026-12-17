@@ -1,0 +1,154 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Wingman — Live mode motion prototype</title>
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+<style>
+:root{--bg:#08090a;--pill:#000;--panel:#0f1011;--surface:#17181a;--elev:#222326;--t1:#f7f8f8;--t2:#d0d6e0;--t3:#8a8f98;--t4:#62666d;--live:#27a644;--b:rgba(255,255,255,0.08)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";-webkit-font-smoothing:antialiased;height:100vh;overflow:hidden}
+#desk{position:absolute;inset:0;display:flex;justify-content:center}
+.meet{position:absolute;left:8%;right:8%;top:200px;bottom:120px;border-radius:14px;background:#0c0d0e;border:1px solid rgba(255,255,255,0.04);display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:10px}
+.tile{background:#121315;border-radius:10px;display:flex;align-items:flex-end;padding:10px;font-size:12px;color:var(--t4);transition:background .25s}
+.tile.on{background:#1b1c1f;color:var(--t2)}
+/* the island */
+#island{position:absolute;top:14px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;z-index:5}
+#pill{background:var(--pill);border:1px solid var(--b);border-radius:22px;height:44px;display:flex;align-items:center;gap:12px;padding:0 16px 0 10px;overflow:hidden;white-space:nowrap}
+#wing{width:30px;height:30px;flex:none}
+#wing path{fill:var(--t1);transform-box:view-box;transform-origin:18px 84px}
+#ptext{font-size:13.5px;color:var(--t1);font-weight:510;letter-spacing:-.1px}
+#pmeta{font-size:12px;color:var(--t3);font-family:"SF Mono",ui-monospace,monospace}
+#livedot{width:7px;height:7px;border-radius:50%;background:var(--live);opacity:0;transition:opacity .2s}
+#ghost{font-size:13px;color:var(--t2);max-width:0;overflow:hidden;opacity:0}
+#ghost b{color:var(--t1);font-weight:510}
+.kbd{font-family:"SF Mono",monospace;font-size:10.5px;color:var(--t3);border:1px solid var(--b);border-radius:5px;padding:1px 6px}
+#sheet{margin-top:8px;width:760px;background:var(--panel);border:1px solid var(--b);border-radius:18px;overflow:hidden;height:0;opacity:0;transform-origin:50% 0}
+#sheetin{display:grid;grid-template-columns:240px 1fr;gap:12px;padding:12px;height:330px}
+.src{background:var(--surface);border-radius:9px;padding:9px 10px;margin-bottom:7px;opacity:0;transform:translateY(8px)}
+.src .k{font-size:9.5px;letter-spacing:1.2px;font-weight:590;color:var(--t4);text-transform:uppercase}
+.src .t{font-size:12px;color:var(--t1);margin-top:2px}
+#answer{background:var(--surface);border-radius:11px;padding:14px 16px;display:flex;flex-direction:column}
+#q{font-size:12px;color:var(--t3);margin-bottom:8px}
+#atext{font-size:16px;line-height:1.5;color:var(--t1);min-height:150px}
+#atext .c{opacity:0;transition:opacity .12s}
+#actions{display:flex;gap:6px;margin-top:auto;opacity:0;transform:translateY(6px)}
+.btn{font-size:12px;color:var(--t2);border:1px solid var(--b);border-radius:7px;padding:5px 10px;background:transparent}
+#fu{font-size:12px;color:var(--t3);margin-top:10px;opacity:0}
+#fu b{color:var(--t2);font-weight:510}
+#lat{font-family:"SF Mono",monospace;font-size:10.5px;color:var(--t4);margin-top:6px;min-height:14px}
+/* summary */
+#summary{position:absolute;bottom:-460px;left:50%;transform:translateX(-50%);width:640px;background:var(--panel);border:1px solid var(--b);border-radius:18px;padding:18px;z-index:6}
+#summary h3{font-size:16px;font-weight:510;color:var(--t1);margin-bottom:10px}
+.row{display:flex;justify-content:space-between;padding:9px 0;border-top:1px solid rgba(255,255,255,0.05);font-size:13px}
+/* controls */
+#ctl{position:absolute;left:24px;bottom:24px;display:flex;gap:6px;flex-wrap:wrap;max-width:58%;z-index:9}
+#ctl button{font:inherit;font-size:12px;color:var(--t2);background:#121315;border:1px solid var(--b);border-radius:8px;padding:7px 11px;cursor:pointer}
+#ctl button:hover{background:#1a1b1e}
+#cap{position:absolute;right:24px;bottom:24px;font-size:12.5px;color:var(--t3);max-width:36%;text-align:right;z-index:9}
+#cap b{color:var(--t1);font-weight:510}
+</style></head><body>
+<div id="desk">
+ <div class="meet" id="meet"><div class="tile" id="tA">Alex</div><div class="tile" id="tB">Maya</div><div class="tile" id="tC">You</div></div>
+ <div id="island">
+  <div id="pill">
+   <svg id="wing" viewBox="0 0 100 100" aria-label="Wingman">
+    <path id="f1" d="M18 84 C 20 60, 28 44, 50 35 C 65 28, 80 21, 91 10 C 90 30, 78 45, 57 51 C 42 55, 29 63, 18 84 Z"/>
+    <path id="f2" d="M27 83 C 31 69, 39 59, 55 55 C 65 52, 75 50, 85 43 C 81 57, 69 63, 55 65 C 44 66, 35 71, 27 83 Z"/>
+    <path id="f3" d="M32 85 C 37 77, 45 73, 57 72 C 64 71, 71 71, 77 67 C 73 77, 65 81, 55 81 C 47 81, 39 82, 32 85 Z"/>
+   </svg>
+   <span id="ptext">Wingman</span><span id="livedot"></span><span id="pmeta"></span>
+   <span id="ghost"></span>
+   <span class="kbd" id="hk">⌥Space</span>
+  </div>
+  <div id="sheet"><div id="sheetin">
+   <div id="srcs"><div style="font-size:10px;letter-spacing:1.4px;font-weight:590;color:var(--t4);margin-bottom:8px">SOURCES</div></div>
+   <div id="answer"><div id="q"></div><div id="atext"></div><div id="fu"></div>
+    <div id="actions"><span class="btn">Copy</span><span class="btn">Deep</span><span class="btn">👍</span><span class="btn">👎</span><span style="flex:1"></span><span class="kbd">esc</span></div>
+    <div id="lat"></div></div>
+  </div></div>
+ </div>
+ <div id="summary"><h3>Meeting ended · 2 questions to you</h3>
+  <div class="row"><span>“What did we decide about the onboarding form?”</span><span style="color:var(--t3)">answered · 👍</span></div>
+  <div class="row"><span>“When is the pilot read-out?”</span><span style="color:var(--t3)">answered</span></div>
+  <div class="row"><span>Your actions: send the pilot plan to Maya</span><span class="btn">Copy draft</span></div>
+ </div>
+</div>
+<div id="ctl">
+ <button onclick="run('idle')">Idle</button><button onclick="run('listen')">Listening</button>
+ <button onclick="run('ghost')">Question (medium)</button><button onclick="run('asked')">Asked you (strong)</button>
+ <button onclick="run('speak')">You start talking</button><button onclick="run('end')">Meeting ends</button>
+ <button onclick="scenario()">▶ Full scenario</button><button onclick="mic()">🎙 Use my mic</button>
+ <button id="rm" onclick="RM=!RM;this.textContent=RM?'Reduce motion: on':'Reduce motion: off'">Reduce motion: off</button>
+</div>
+<div id="cap"></div>
+<script>
+let RM=false, level=0, micLevel=null, state='idle', t0=performance.now(), timers=[];
+const $=id=>document.getElementById(id), F=[$('f1'),$('f2'),$('f3')];
+// --- spring: critically-damped-ish keyframes (Apple-like response .35s, damping .8)
+function spring(el, from, to, {response=.35, damping=.8, prop='transform', fmt=v=>v, dur}={}){
+  if(RM){ el.animate([{[prop]:fmt(from)},{[prop]:fmt(to)}],{duration:180,fill:'forwards',easing:'ease-out'}); return }
+  const w=2*Math.PI/response, z=damping, N=40, T=dur||response*1.6, kf=[];
+  for(let i=0;i<=N;i++){ const t=i/N*T, wd=w*Math.sqrt(Math.max(1e-6,1-z*z));
+    const x= 1-Math.exp(-z*w*t)*(Math.cos(wd*t)+ (z*w/wd)*Math.sin(wd*t)); kf.push({[prop]:fmt(from+(to-from)*x)}) }
+  el.animate(kf,{duration:T*1000,fill:'forwards'});
+}
+const sizes={pill:[180,44]}
+function pillWidth(w){ if(RM){$('pill').style.width=w+'px';return}  spring($('pill'), $('pill').getBoundingClientRect().width, w, {prop:'width', fmt:v=>v+'px', response:.38, damping:.82}) }
+function sheet(open){ const s=$('sheet');
+  if(RM){ s.getAnimations().forEach(a=>a.cancel()); s.style.transition='opacity .18s'; s.style.height=open?'354px':'0px'; s.style.opacity=open?1:0; return }
+  spring(s, open?0:354, open?354:0, {prop:'height', fmt:v=>Math.max(0,v)+'px', response:.42, damping:.78});
+  s.animate([{opacity:open?0:1, transform:open?'scale(.96) rotate(-1.2deg)':'scale(1)'},{opacity:open?1:0, transform:'scale(1) rotate(0deg)'}],{duration:open?260:180,fill:'forwards',easing:'cubic-bezier(.2,.9,.25,1)'});
+}
+// --- the wing: feathers spread with speech level; bank on question; fold/unfold
+let spread=0, target=0, bank=0, bankT=0;
+function wingFrame(){
+  const lv = micLevel!==null ? micLevel : (state==='listen'||state==='ghost'||state==='asked'||state==='speak' ? level : 0);
+  target = state==='idle'||state==='end' ? 0 : (0.15 + lv*0.85);
+  spread += (target-spread)*(RM?1:0.18);
+  bank += (bankT-bank)*0.2; if(Math.abs(bankT)>0.01) bankT*=0.86;
+  F.forEach((p,i)=>{ const a=(i+1)*spread*7*(RM?0:1); const lift=-spread*2.2*(i===0?1.4:i===1?1:0.6);
+    p.style.transform=`rotate(${-a+bank*(i===0?1.3:1)}deg) translate(0px,${lift}px)`; p.style.opacity= state==='idle'?.92:1 });
+  requestAnimationFrame(wingFrame);
+}
+requestAnimationFrame(wingFrame);
+// simulated speech level (voices take turns)
+setInterval(()=>{ const talking = state!=='idle' && state!=='end' && Math.random()<0.8; level = talking ? 0.3+Math.random()*0.7 : Math.random()*0.1;
+  ['tA','tB'].forEach((t,i)=>$(t).classList.toggle('on', talking && ((Date.now()/2500|0)%2===i))) }, 120);
+setInterval(()=>{ if(state!=='idle'&&state!=='end'){ const s=((performance.now()-t0)/1000|0); $('pmeta').textContent=String(s/60|0).padStart(2,'0')+':'+String(s%60).padStart(2,'0') } },500);
+async function mic(){ try{ const st=await navigator.mediaDevices.getUserMedia({audio:true}); const ac=new AudioContext(), an=ac.createAnalyser(); ac.createMediaStreamSource(st).connect(an);
+  const d=new Uint8Array(an.fftSize); (function loop(){ an.getByteTimeDomainData(d); let s=0; for(const v of d){const x=(v-128)/128; s+=x*x} micLevel=Math.min(1,Math.sqrt(s/d.length)*6); requestAnimationFrame(loop) })(); cap('<b>Your mic</b> now drives the feathers.') }catch(e){ cap('Mic not available here.') } }
+function cap(h){ $('cap').innerHTML=h }
+function clearT(){ timers.forEach(clearTimeout); timers=[] }
+function after(ms,f){ timers.push(setTimeout(f,ms)) }
+function stream(text,el,ms0){ el.innerHTML=''; const words=text.split(' '); words.forEach((w,i)=>after(ms0+i*45,()=>{ const s=document.createElement('span'); s.className='c'; s.textContent=w+' '; el.appendChild(s); requestAnimationFrame(()=>s.style.opacity=1) })); return ms0+words.length*45 }
+function sources(list,ms0){ const box=$('srcs'); box.querySelectorAll('.src').forEach(n=>n.remove());
+  list.forEach((s,i)=>after(ms0+i*70,()=>{ const d=document.createElement('div'); d.className='src'; d.innerHTML=`<div class="k">${s[0]}</div><div class="t">${s[1]}</div>`; box.appendChild(d);
+    d.animate([{opacity:0,transform:'translateY(8px)'},{opacity:1,transform:'translateY(0)'}],{duration:RM?120:240,fill:'forwards',easing:'cubic-bezier(.2,.9,.25,1)'}) })) }
+function run(s){
+  clearT(); state=s;
+  const ghost=$('ghost');
+  if(s==='idle'){ $('ptext').textContent='Wingman'; $('livedot').style.opacity=0; $('pmeta').textContent=''; ghostOff(); if(sheetOpen) closeSheet(); pillWidth(210); cap('<b>Idle.</b> Folded wing. Nothing moves.'); summaryOff() }
+  if(s==='listen'){ t0=performance.now(); $('ptext').textContent='Listening'; $('livedot').style.opacity=1; ghostOff(); if(sheetOpen) closeSheet(); pillWidth(260); summaryOff(); cap('<b>Listening.</b> Feathers breathe with the voices. Calm, peripheral.') }
+  if(s==='ghost'){ bankT=9; $('ptext').textContent='Listening'; ghost.innerHTML='Question: <b>“what did we decide about the onboarding form?”</b>';
+    pillWidth(640); spring(ghost,0,420,{prop:'maxWidth',fmt:v=>v+'px',response:.4,damping:.85}); ghost.animate([{opacity:0},{opacity:1}],{duration:220,delay:80,fill:'forwards'});
+    cap('<b>Medium signal</b> (no name, 1:1). The wing banks, the question slides out of it. Nothing opens. Press ⌥Space to take it.') }
+  if(s==='asked'){ bankT=14; ghostOff(); $('ptext').textContent='You were asked'; $('ptext').style.color='var(--live)';
+    after(RM?0:120,()=>{ pillWidth(760); openSheet() });
+    $('q').textContent='“Tolga, when is the pilot read-out planned?”';
+    sources([['Meeting · 14 Dec','Pilot planning'],['Jira · PIL-42','Read-out date'],['Slack · #pilot','Timeline post']],360);
+    $('atext').innerHTML='<span style="color:var(--t4)">…</span>'; $('lat').textContent='sources 0.8 s';
+    const end=stream('The read-out is planned for the end of March. We use the onboarding play, and the second read-out follows in June.',$('atext'),1300);
+    after(1300,()=>$('lat').textContent='sources 0.8 s · first words 1.3 s');
+    after(end+150,()=>{ $('actions').animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:220,fill:'forwards'});
+      $('fu').innerHTML='Likely next: <b>“Which accounts are in the holdout?”</b>'; $('fu').animate([{opacity:0},{opacity:1}],{duration:300,fill:'forwards'}) });
+    cap('<b>Strong signal.</b> The wing unfolds into the panel. Sources land first (0.8 s), then the words flow (1.3 s), then actions and the likely follow-up.') }
+  if(s==='speak'){ $('ptext').style.color=''; $('ptext').textContent='“end of March · onboarding play”'; if(sheetOpen) closeSheet(); pillWidth(420); cap('<b>You start talking.</b> The wing folds the answer back into the pill — one glanceable line.') }
+  if(s==='end'){ $('livedot').style.opacity=0; $('ptext').style.color=''; $('ptext').textContent='Landed · 42 min'; if(sheetOpen) closeSheet(); ghostOff(); pillWidth(250);
+    const sm=$('summary'); if(RM) sm.style.bottom='140px'; else spring(sm,-460,140,{prop:'bottom',fmt:v=>v+'px',response:.5,damping:.8}); cap('<b>Meeting ends.</b> The wing lands; the summary rises: questions you got, answers, your actions as drafts.') }
+}
+let sheetOpen=false;
+function openSheet(){ sheetOpen=true; sheet(true) }
+function closeSheet(){ sheetOpen=false; sheet(false); $('actions').style.opacity=0 }
+function ghostOff(){ const g=$('ghost'); if(g.style.maxWidth!=='0px'){ g.animate([{opacity:1},{opacity:0}],{duration:120,fill:'forwards'}); spring(g,420,0,{prop:'maxWidth',fmt:v=>Math.max(0,v)+'px'}) } }
+function summaryOff(){ const sm=$('summary'); if(parseFloat(getComputedStyle(sm).bottom)>-400) spring(sm,140,-460,{prop:'bottom',fmt:v=>v+'px',response:.4,damping:.9}) }
+function scenario(){ const seq=[['idle',0],['listen',1200],['ghost',4200],['listen',7600],['asked',9400],['speak',15500],['listen',18500],['end',21500]];
+  seq.forEach(([s,t])=>setTimeout(()=>run(s),t)) }
+$('ghost').style.maxWidth='0px'; run('idle');
+</script></body></html>
