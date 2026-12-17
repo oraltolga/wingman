@@ -87,6 +87,7 @@ struct IslandView: View {
   var onNext: () -> Void = {}; var onFeedback: (Bool) -> Void = { _ in }
   var onSay: (BriefQ) -> Void = { _ in }; var onCopyText: (String) -> Void = { _ in }
   var settings: SettingsModel = SettingsModel()
+  var conns: ConnectionsModel = ConnectionsModel(); var profileList: [(String, String)] = []
   var ctx: ContextModel = ContextModel(); var onDropFiles: ([URL]) -> Void = { _ in }; var onCloseContext: () -> Void = {}
   @FocusState var focused: Bool
   @State var vote: Int = 0
@@ -105,7 +106,7 @@ struct IslandView: View {
     VStack(spacing: 8) {
       pill
       if live.showContext { ContextView(c: ctx, close: onCloseContext).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
-      else if live.showSettings { SettingsView(s: settings).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      else if live.showSettings { SettingsView(s: settings, conn: conns, profiles: profileList).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.97, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)), removal: .opacity)) }
       else if sheetOpen { sheet.transition(live.reduceMotion ? .opacity : .asymmetric(

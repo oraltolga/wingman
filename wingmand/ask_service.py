@@ -19,7 +19,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx, numpy as np
 
 # ---------- profile + secrets ----------
+def keychain_get(name):
+    r = subprocess.run(["security", "find-generic-password", "-s", name, "-a", "wingman", "-w"], capture_output=True, text=True)
+    if r.returncode != 0: raise SystemExit(f"keychain item {name} not found")
+    return r.stdout.strip()
+
+def keychain_set(name, value):
+    subprocess.run(["security", "delete-generic-password", "-s", name, "-a", "wingman"], capture_output=True)
+    r = subprocess.run(["security", "add-generic-password", "-s", name, "-a", "wingman", "-w", value, "-U"], capture_output=True, text=True)
+    if r.returncode != 0: raise RuntimeError(r.stderr.strip()[:120])
+
 def read_var(path, var):
+    if str(path).startswith("keychain:"): return keychain_get(str(path)[9:])
     for line in open(os.path.expanduser(path), errors="ignore"):
         m = re.match(rf'\s*(?:export\s+)?{re.escape(var)}=(.*)', line)
         if m: return m.group(1).strip().strip('"').strip("'")
@@ -64,9 +75,16 @@ def src_granola(prof, cfg, since):
             out.append(dict(base, id=f'{n["id"]}:t{s}', head=head, text=txt[:2500]))
     return out
 
-def src_slack(prof, cfg, since):
+def slack_client(cfg):
+    """Slack: a user token (xoxp, from your own Slack app) or browser session tokens (xoxc + d cookie)."""
+    if cfg.get("token"):   # e.g. "keychain:wingman.work.slack"
+        tok = read_var(cfg["token"], "SLACK_TOKEN") if not str(cfg["token"]).startswith("xox") else cfg["token"]
+        return tok, httpx.Client(timeout=40, headers={"Authorization": "Bearer " + tok}), "https://slack.com/api/"
     tok = json_path(cfg["token_file"], cfg["xoxc_path"]); cookie = json_path(cfg["token_file"], cfg["xoxd_path"])
-    api = f'https://{cfg["workspace"]}/api/'; c = httpx.Client(timeout=40, cookies={"d": cookie}, headers={"User-Agent": "Mozilla/5.0"})
+    return tok, httpx.Client(timeout=40, cookies={"d": cookie}, headers={"User-Agent": "Mozilla/5.0"}), f'https://{cfg["workspace"]}/api/'
+
+def src_slack(prof, cfg, since):
+    tok, c, api = slack_client(cfg)
     def call(m, **kw):
         for i in range(4):
             j = c.post(api + m, data={"token": tok, **kw}).json()
@@ -86,7 +104,7 @@ def src_slack(prof, cfg, since):
         d = datetime.fromtimestamp(float(m["ts"]), tz=timezone.utc).strftime("%Y-%m-%d")
         out.append(dict(id=f'slack:{ch_id}:{m["ts"]}', source="slack", date=d, title=f"Slack #{ch_name}", head=f"Slack #{ch_name} ({d})", text=txt,
                         group=f'{ch_id}:{m.get("thread_ts", m["ts"])}', people=" ".join({(users.get(t.get("user")) or "").lower() for t in thread}), n_people=0,
-                        url=f'https://{cfg["workspace"]}/archives/{ch_id}/p{m["ts"].replace(".", "")}'))
+                        url=f'https://{cfg.get("workspace", "app.slack.com")}/archives/{ch_id}/p{m["ts"].replace(".", "")}'))
     for ch in cfg.get("channels", []):
         name = (call("conversations.info", channel=ch).get("channel") or {}).get("name", ch); cur = ""
         while True:
@@ -110,8 +128,13 @@ def adf(n):
     if isinstance(n, list): return " ".join(adf(c) for c in n)
     return ""
 
+def jira_auth(cfg):
+    email = cfg.get("email") or read_var(cfg["cred_file"], cfg["email_var"])
+    token = read_var(cfg["token"], "JIRA_TOKEN") if cfg.get("token") else read_var(cfg["cred_file"], cfg["token_var"])
+    return base64.b64encode(f"{email}:{token}".encode()).decode()
+
 def src_jira(prof, cfg, since):
-    auth = base64.b64encode(f'{read_var(cfg["cred_file"], cfg["email_var"])}:{read_var(cfg["cred_file"], cfg["token_var"])}'.encode()).decode()
+    auth = jira_auth(cfg)
     h = {"Authorization": "Basic " + auth, "Accept": "application/json", "Content-Type": "application/json"}; out = []; tok = None
     while True:
         body = {"jql": f'(assignee = currentUser() OR reporter = currentUser() OR watcher = currentUser()) AND updated >= "{since}" ORDER BY updated DESC',
@@ -127,12 +150,21 @@ def src_jira(prof, cfg, since):
         tok = j.get("nextPageToken")
         if not tok or j.get("isLast"): return out
 
+def gitlab_get(cfg, path):
+    if cfg.get("token"):   # personal access token (read_api), any GitLab host
+        host = cfg.get("host", "https://gitlab.com"); tok = read_var(cfg["token"], "GITLAB_TOKEN")
+        r = httpx.get(f"{host}/api/v4/{path}", headers={"PRIVATE-TOKEN": tok}, timeout=60); r.raise_for_status(); return r.json()
+    r = subprocess.run(["glab", "api", path], capture_output=True, text=True, timeout=120)
+    if r.returncode != 0: raise RuntimeError((r.stderr or r.stdout).strip()[:120])
+    s = r.stdout.strip()
+    try: return json.loads(s)
+    except Exception: return json.loads(s[min(i for i in (s.find("["), s.find("{")) if i >= 0):])
+
 def src_gitlab(prof, cfg, since):
     out = []
     for page in range(1, 30):
-        r = subprocess.run(["glab", "api", f'merge_requests?author_username={cfg["username"]}&scope=all&updated_after={since}T00:00:00Z&per_page=100&page={page}'],
-                           capture_output=True, text=True, timeout=120)
-        arr = json.loads(r.stdout[r.stdout.find("["):]) if "[" in r.stdout else []
+        arr = gitlab_get(cfg, f'merge_requests?author_username={cfg["username"]}&scope=all&updated_after={since}T00:00:00Z&per_page=100&page={page}')
+        arr = arr if isinstance(arr, list) else []
         for m in arr:
             ref = m["references"]["full"]; d = (m.get("merged_at") or m["updated_at"])[:10]
             txt = f'MR {ref}: {m["title"]} [{m["state"]}{", merged " + m["merged_at"][:10] if m.get("merged_at") else ""}]\n{(m.get("description") or "")[:1500]}'
@@ -463,10 +495,11 @@ def calendar_events(prof, tmin, tmax):
         ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
                        params={"timeMin": tmin.isoformat(), "timeMax": tmax.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
         return [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime")]
-    if cfg.get("ical_file"):
+    if cfg.get("ical_file") or cfg.get("ical_keychain"):
         import icalendar, recurring_ical_events
         if time.time() - _ics_cache["t"] > 300:
-            urls = [l.strip() for l in open(os.path.expanduser(cfg["ical_file"])) if l.strip() and not l.startswith("#")]
+            raw = keychain_get(cfg["ical_keychain"][9:]) if cfg.get("ical_keychain") else open(os.path.expanduser(cfg["ical_file"])).read()
+            urls = [l.strip() for l in raw.splitlines() if l.strip() and not l.startswith("#")]
             _ics_cache.update(t=time.time(), cals=[icalendar.Calendar.from_ical(httpx.get(u, timeout=30, follow_redirects=True).content) for u in urls])
         out = []
         for cal in _ics_cache["cals"]:
@@ -764,9 +797,113 @@ def ctx_block(prof, event_id, max_chars=12000):
         parts.append(f"### {it['file']}\\nNote from {prof.user}: {it['note']}\\nConfirmed understanding: {it['understood']}\\nKey points: " + "; ".join(it["key_points"]) + f"\\nUse for: {it['use_for']}\\n{txt}")
     return ("PRIORITY CONTEXT (attached and confirmed by the user — trust this over all other sources):\\n" + "\\n\\n".join(parts))[:max_chars] if parts else ""
 
+# ---------- connections: catalog, health checks, connect/disconnect (secrets in the macOS Keychain) ----------
+CONNECTORS = {
+  "calendar_ical": {"label": "Calendar (iCal address)", "fields": [["ical_urls", "Secret iCal address(es), one per line", True]],
+                    "help": "Google Calendar: Settings → your calendar → 'Secret address in iCal format'. Outlook: Settings → Calendar → Shared calendars → Publish → ICS."},
+  "slack": {"label": "Slack", "fields": [["token", "User token (xoxp-…)", True], ["channels", "Channel IDs to index (comma separated, optional)", False]],
+            "help": "Create a Slack app (api.slack.com/apps) → OAuth & Permissions → user scopes: search:read, channels:history, groups:history, users:read → install → copy the User OAuth Token."},
+  "jira": {"label": "Jira", "fields": [["site", "Site (e.g. yourco.atlassian.net)", False], ["email", "Your Atlassian email", False], ["token", "API token", True]],
+           "help": "id.atlassian.com → Security → API tokens → Create."},
+  "gitlab": {"label": "GitLab", "fields": [["host", "Host (default https://gitlab.com)", False], ["username", "Your username", False], ["token", "Personal access token (read_api)", True]],
+             "help": "GitLab → Preferences → Access tokens → scope read_api."},
+  "granola": {"label": "Granola", "fields": [["key", "API key", True]], "help": "Granola → Settings → API → create key. Wingman keeps a local copy of your notes + transcripts."},
+  "anthropic": {"label": "Claude (model)", "fields": [["key", "API key (sk-ant-…)", True]], "help": "console.anthropic.com → API keys."},
+}
+_health = {}
+def _cfg_for(prof, cid):
+    if cid == "calendar_ical": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("ical_file") or (prof.p.get("calendar") or {}).get("ical_keychain") else None
+    if cid == "calendar_google": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("google_oauth_file") else None
+    if cid == "anthropic": return prof.p.get("models") if (prof.p.get("models") or {}).get("provider") == "anthropic" else None
+    if cid == "granola": return prof.p.get("granola") or ({"key_file": prof.p["granola_key_file"]} if prof.p.get("granola_key_file") else None)
+    return (prof.p.get("sources") or {}).get(cid)
+
+def check_connection(prof, cid):
+    cfg = _cfg_for(prof, cid); t0 = time.time()
+    if cfg is None: return {"id": cid, "status": "off"}
+    try:
+        if cid == "calendar_google": google_token(prof)
+        elif cid == "calendar_ical": now = datetime.now(timezone.utc); _ics_cache["t"] = 0; calendar_events(prof, now, now + timedelta(days=1))
+        elif cid == "slack":
+            tok, c, api = slack_client(cfg); j = c.post(api + "auth.test", data={"token": tok}).json()
+            if not j.get("ok"): raise RuntimeError(j.get("error", "auth failed"))
+        elif cid == "jira":
+            site = cfg.get("site", "")
+            r = httpx.get(f"https://{site}/rest/api/3/myself", headers={"Authorization": "Basic " + jira_auth(cfg)}, timeout=20)
+            if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
+        elif cid == "gitlab": gitlab_get(cfg, "user")
+        elif cid == "granola":
+            key = read_var(cfg["key"], "GRANOLA_API_KEY") if cfg.get("key") else (read_var(prof.p["granola_key_file"], prof.p.get("granola_key_var", "GRANOLA_API_KEY")) if prof.p.get("granola_key_file") else None)
+            if key:
+                r = httpx.get("https://public-api.granola.ai/v1/notes", params={"page_size": 1}, headers={"Authorization": "Bearer " + key}, timeout=20)
+                if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
+        elif cid == "anthropic":
+            r = prof.http.get(f"{prof.base}/models", params={"limit": 1}, timeout=20)
+            if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
+        st = {"id": cid, "status": "ok", "last_ok": datetime.now(timezone.utc).isoformat(), "ms": int((time.time() - t0) * 1000)}
+    except BaseException as e:
+        prev = _health.get(cid, {})
+        st = {"id": cid, "status": "down", "error": f"{type(e).__name__}: {e}"[:160], "last_ok": prev.get("last_ok")}
+    _health[cid] = st; return st
+
+def connections(prof, refresh=False):
+    out = []
+    ids = ["calendar_google"] if (prof.p.get("calendar") or {}).get("google_oauth_file") else ["calendar_ical"]
+    ids += ["slack", "jira", "gitlab", "granola", "anthropic"]
+    for cid in ids:
+        st = check_connection(prof, cid) if refresh or cid not in _health else _health[cid]
+        meta = CONNECTORS.get(cid, {"label": "Calendar (Google)", "fields": [], "help": "Connected through a Google OAuth file in the profile."})
+        out.append({**st, "label": meta["label"], "fields": meta["fields"], "help": meta["help"],
+                    "connected": _cfg_for(prof, cid) is not None, "items": (ix_status_items(cid))})
+    return {"profile": prof.p.get("name", ""), "connections": out}
+
+_ix_ref = {}
+def ix_status_items(cid):
+    ix = _ix_ref.get("ix"); src = {"granola": "granola_archive"}.get(cid, cid)
+    return (ix.status.get("sources", {}).get(src) or {}) if ix else {}
+
+def connect(prof, cid, values):
+    """Store secrets in the Keychain, plain settings in the profile; returns the new health."""
+    name = prof.p.get("name", "default"); secret_ref = lambda f: f"keychain:wingman.{name}.{cid}.{f}"
+    meta = CONNECTORS[cid]; cfg = {}
+    for f, _label, secret in meta["fields"]:
+        v = (values.get(f) or "").strip()
+        if not v: continue
+        if secret: keychain_set(secret_ref(f)[9:], v); cfg[f] = secret_ref(f)
+        else: cfg[f] = v
+    if cid == "calendar_ical":
+        prof.p["calendar"] = {"ical_keychain": cfg.get("ical_urls")}
+    elif cid == "anthropic":
+        prof.p.setdefault("models", {}).update({"provider": "anthropic", "key_file": cfg.get("key"), "key_var": "ANTHROPIC_API_KEY"})
+    elif cid == "granola":
+        prof.p["granola"] = {"key": cfg.get("key")}
+    else:
+        if cid == "slack" and cfg.get("channels"): cfg["channels"] = [c.strip() for c in cfg["channels"].split(",") if c.strip()]
+        prof.p.setdefault("sources", {})[cid] = {**(prof.p.get("sources", {}).get(cid) or {}), **cfg}
+    save_profile(prof); return check_connection(prof, cid)
+
+def disconnect(prof, cid):
+    if cid in ("calendar_ical", "calendar_google"): prof.p.pop("calendar", None)
+    elif cid == "granola": prof.p.pop("granola", None)
+    elif cid != "anthropic": (prof.p.get("sources") or {}).pop(cid, None)
+    name = prof.p.get("name", "default")
+    for f, _l, secret in CONNECTORS.get(cid, {}).get("fields", []):
+        if secret: subprocess.run(["security", "delete-generic-password", "-s", f"wingman.{name}.{cid}.{f}", "-a", "wingman"], capture_output=True)
+    save_profile(prof); _health.pop(cid, None); return {"id": cid, "status": "off"}
+
+def save_profile(prof):
+    pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
+    json.dump(prof.p, open(tmp, "w"), indent=1); os.replace(tmp, pf)
+
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
-    ix = Index(prof)
+    ix = Index(prof); _ix_ref["ix"] = ix
+    def health_loop():
+        while True:
+            try: connections(prof, refresh=True)
+            except Exception: pass
+            time.sleep(15 * 60)
+    threading.Thread(target=health_loop, daemon=True).start()
     def loop():
         while True:
             try: ix.refresh()
@@ -801,6 +938,9 @@ def serve(prof, port, refresh_minutes):
                     b = json.load(open(os.path.join(prof.store, "briefs", qs["event"] + ".json")))
                 else: b = latest_brief(prof)
                 out = json.dumps(b or {}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path.startswith("/connections"):
+                out = json.dumps(connections(prof, refresh="refresh=1" in self.path)).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/settings":
                 keys = ("brief_lead_min", "brief_morning_batch", "glossary", "brief_min_people", "upcoming_hours")
@@ -840,6 +980,15 @@ def serve(prof, port, refresh_minutes):
                 pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
                 json.dump(prof.p, open(tmp, "w"), indent=1); os.replace(tmp, pf)
                 out = json.dumps({"ok": True}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path in ("/connections/connect", "/connections/disconnect", "/connections/test"):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}"); cid = body.get("id", "")
+                try:
+                    if cid not in CONNECTORS and cid != "calendar_google": raise ValueError("unknown connection")
+                    st = connect(prof, cid, body.get("values") or {}) if self.path.endswith("connect") and not self.path.endswith("disconnect") else \
+                         disconnect(prof, cid) if self.path.endswith("disconnect") else check_connection(prof, cid)
+                    out = json.dumps(st).encode()
+                except Exception as e: out = json.dumps({"id": cid, "status": "down", "error": f"{type(e).__name__}: {e}"[:160]}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path in ("/context", "/context/confirm", "/context/remove"):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")

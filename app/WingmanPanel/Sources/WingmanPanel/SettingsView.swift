@@ -43,6 +43,9 @@ struct Seg: View {
 
 struct SettingsView: View {
   @ObservedObject var s: SettingsModel
+  @ObservedObject var conn: ConnectionsModel
+  var profiles: [(String, String)] = []
+  @State var tab = "connections"
   func row<C: View>(_ t: String, _ sub: String = "", @ViewBuilder _ c: () -> C) -> some View {
     HStack { VStack(alignment: .leading, spacing: 2) { Text(t).font(.system(size: 13)).foregroundColor(C2); if !sub.isEmpty { Text(sub).font(.system(size: 11)).foregroundColor(C4) } }; Spacer(); c() }
       .padding(.vertical, 9).overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1) }
@@ -51,6 +54,9 @@ struct SettingsView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       HStack { Text("Settings").font(.system(size: 16, weight: .medium)).foregroundColor(C1); Spacer(); Text(s.saved).font(.system(size: 11)).foregroundColor(LIVE); Hint(k: "esc", l: "close") }
+      Seg(options: [("connections", "Connections"), ("general", "General"), ("glossary", "Glossary")], value: $tab).padding(.top, 10)
+      if tab == "connections" { ScrollView { ConnectionsView(c: conn, profiles: profiles) }.frame(maxHeight: 470) }
+      if tab == "general" {
       header("Before meetings")
       row("Morning batch", "Build briefs for all of today's meetings") { Seg(options: [("Off", "Off"), ("07:30", "07:30"), ("08:00", "08:00"), ("09:00", "09:00")], value: $s.batch) }
       row("Upcoming meetings", "Widget and day view") {
@@ -62,6 +68,8 @@ struct SettingsView: View {
       row("Show the pill when a brief is ready") { Toggle("", isOn: $s.showPill).toggleStyle(.switch).labelsHidden().controlSize(.small).tint(LIVE) }
       header("When a meeting starts")
       row("Listening", "Ask = a pill you confirm with ⌥Space") { Seg(options: [("ask", "Ask me"), ("always", "Always"), ("never", "Never")], value: $s.listenMode) }
+      }
+      if tab == "glossary" {
       header("Glossary · your shorthand")
       ScrollView {
         VStack(spacing: 6) {
@@ -80,6 +88,9 @@ struct SettingsView: View {
         Button(action: { s.save() }) { Text("Save").font(.system(size: 12.5, weight: .medium)).foregroundColor(C1).padding(.horizontal, 14).padding(.vertical, 5)
           .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false).keyboardShortcut("s", modifiers: .command)
       }.padding(.top, 10)
+      }
+      if tab == "general" { HStack { Spacer(); Button(action: { s.save() }) { Text("Save").font(.system(size: 12.5, weight: .medium)).foregroundColor(C1).padding(.horizontal, 14).padding(.vertical, 5)
+          .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false) }.padding(.top, 10) }
     }
     .padding(18).frame(width: 640, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.06, green: 0.063, blue: 0.067)))

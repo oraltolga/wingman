@@ -57,9 +57,11 @@ struct Head: Decodable { let sources: [Source] }
 final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
-  let m = Model(); let live = Live(); let settings = SettingsModel(); let ctx = ContextModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
+  let m = Model(); let live = Live(); let settings = SettingsModel(); let ctx = ContextModel(); let conns = ConnectionsModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
+  let attentionItem = NSMenuItem(title: "Connections: checking…", action: #selector(App.menuSettings), keyEquivalent: "")
+  var attention: [String: [String]] = [:]
   let listener = Listener()
   let listenItem = NSMenuItem(title: "Start listening", action: nil, keyEquivalent: "")
   let listenStatus = NSMenuItem(title: "Listen: idle", action: nil, keyEquivalent: "")
@@ -87,7 +89,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
     p.hidesOnDeactivate = false
     p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
-      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() }))
+      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, conns: conns, profileList: (ListenConfig.load().profiles ?? []).map { ($0.name, String($0.port)) }, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() }))
     panel = p
     m.onDone = { [weak self] in self?.afterAnswer() }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
@@ -367,7 +369,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     let lm = NSMenuItem(title: "When a meeting starts", action: nil, keyEquivalent: ""); lm.submenu = listenModeMenu; rebuildListenMode(); menu.addItem(lm)
     if profiles.count > 1 { let pm = NSMenuItem(title: "Profile", action: nil, keyEquivalent: ""); pm.submenu = profileMenu; rebuildProfileMenu(); menu.addItem(pm) }
-    menu.addItem(.separator()); menu.addItem(healthItem)
+    menu.addItem(.separator()); menu.addItem(healthItem); attentionItem.target = self; menu.addItem(attentionItem)
     let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
     menu.addItem(.separator()); menu.addItem(st)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
@@ -385,8 +387,21 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
   @objc func menuOpen() { hotkey() }
   @objc func menuQuit() { NSApp.terminate(nil) }
-  @objc func menuSettings() { m.manual = false; live.showBrief = false; withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
+  @objc func menuSettings() { m.manual = false; live.showBrief = false; conns.port = m.port; conns.load(); withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
   func refreshHealth() {
+    // connection attention across all profiles (shown in the menu + menu bar icon)
+    for p in profiles.isEmpty ? [ProfileRef(name: "work", port: Int(m.port) ?? 8787, store: "", vocabulary_file: nil)] : profiles {
+      URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(p.port)/connections")!) { d, _, _ in
+        let l = d.flatMap { try? JSONDecoder().decode(ConnList.self, from: $0) }
+        DispatchQueue.main.async {
+          self.attention[p.name] = (l?.connections ?? []).filter { $0.connected && $0.status == "down" }.map { $0.label }
+          let all = self.attention.flatMap { k, v in v.map { "\($0) (\(k))" } }
+          self.attentionItem.title = all.isEmpty ? "Connections: all ok" : "⚠︎ Needs attention: " + all.joined(separator: ", ")
+          self.statusItem.button?.appearsDisabled = false
+          self.statusItem.button?.toolTip = all.isEmpty ? "Wingman (\(self.hotkeyLabel))" : "Wingman · needs attention: " + all.joined(separator: ", ")
+        }
+      }.resume()
+    }
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/health")!) { data, _, _ in
       var title = "Ask service: not reachable"
       if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = j["items"] as? Int {

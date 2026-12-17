@@ -16,6 +16,11 @@ from datetime import datetime, timedelta, timezone
 API = "https://public-api.granola.ai/v1"
 
 def load_key(path, var):
+    if str(path).startswith("keychain:"):
+        import subprocess
+        r = subprocess.run(["security", "find-generic-password", "-s", str(path)[9:], "-a", "wingman", "-w"], capture_output=True, text=True)
+        if r.returncode: sys.exit(f"keychain item {path} not found")
+        return r.stdout.strip()
     for line in open(os.path.expanduser(path)):
         line = line.strip()
         if line.startswith(var + "="):
@@ -70,7 +75,7 @@ def main():
     os.makedirs(mdir, exist_ok=True); os.chmod(store, 0o700)
     for f in os.listdir(mdir):                    # leftovers from an interrupted run
         if f.endswith(".tmp"): os.remove(os.path.join(mdir, f))
-    key = load_key(prof["granola_key_file"], prof.get("granola_key_var", "GRANOLA_API_KEY"))
+    key = load_key((prof.get("granola") or {}).get("key") or prof["granola_key_file"], prof.get("granola_key_var", "GRANOLA_API_KEY"))
     emails = {e.lower() for e in prof["owner_emails"]}
     after = (datetime.now(timezone.utc) - timedelta(days=prof.get("lookback_days", 14))).strftime("%Y-%m-%d")
     skip_path = os.path.join(store, "not-mine.json")
