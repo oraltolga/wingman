@@ -291,7 +291,7 @@ def recency(d, today):
 
 def retrieve(ix, q):
     prof = ix.prof; today = date.today(); t0 = time.time()
-    q = re.sub(r"\b([A-Z]{2,6}) ?(\d{2,6})\b", r"\1-\2", q)   # ticket keys only (uppercase): RI2939 / RI 2939 -> RI-2939; "June 19" untouched
+    q = re.sub(r"\b(?!(?:FY|CW|KW|QBR|EOQ|EOY|ARR|NRR)\b)([A-Z]{2,6}) ?(\d{2,6})\b", r"\1-\2", q)   # ticket keys only (uppercase): RI2939 / RI 2939 -> RI-2939; "June 19" untouched
     pr = {}
     gl = prof.p.get("glossary") or {}
     sysp = PARSE.format(user=prof.user, today=today) + ("\nGLOSSARY (use it for search/expand):\n" + "\n".join(f"- {k}: {v}" for k, v in gl.items()) if gl else "")
