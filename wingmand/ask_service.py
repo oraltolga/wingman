@@ -12,7 +12,7 @@ Runs a local HTTP server on 127.0.0.1 only:
   GET  /health              -> index size, last refresh, per-source counts
 Re-indexes every `refresh_minutes`. Only new or changed items are embedded.
 """
-import argparse, base64, hashlib, json, math, os, re, sqlite3, subprocess, sys, threading, time
+import argparse, base64, urllib.parse, shutil, hashlib, json, math, os, re, sqlite3, subprocess, sys, threading, time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -444,9 +444,11 @@ def answer(ix, q, depth="brief", live=False):
     note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
     ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
     tail = live_tail(ix.prof) if live else ""
+    cm = current_meeting(ix.prof) if live else None
+    pctx = ctx_block(ix.prof, (cm or {}).get("id")) if cm else ""
     live_block = (f"LIVE MEETING, last minutes (Them = other participants):\n{tail}\n\nThe question was asked in this live meeting. Answer as {ix.prof.user} would say it, using the sources and the meeting context.\n\n" if tail else "")
     window = f'WINDOW USED: {pq.get("after")} to {pq.get("before")}\n' if pq.get("after") or pq.get("before") else ""
-    stream = llm(ix.prof, ix.prof.deep_model if depth == "deep" else ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'{live_block}INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    stream = llm(ix.prof, ix.prof.deep_model if depth == "deep" else ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'{pctx + chr(10) + chr(10) if pctx else ""}{live_block}INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
@@ -502,13 +504,13 @@ def current_meeting(prof):
     _now_cache.update(t=time.time(), v=v); return v
 
 _today_cache = {"t": 0, "v": None}
-def today_meetings(prof):
+def today_meetings(prof, hours=None):
     """Rest of today's timed meetings (local day) + whether a brief is ready. For the desktop widget. Cached 120 s."""
-    if time.time() - _today_cache["t"] < 120: return _today_cache["v"]
+    if hours is None and time.time() - _today_cache["t"] < 120: return _today_cache["v"]
     lead = int(prof.p.get("brief_lead_min", 10)); min_people = int(prof.p.get("brief_min_people", 2)); out = []
     try:
         now = datetime.now(timezone.utc)
-        end = now + timedelta(hours=int(prof.p.get("upcoming_hours", 24)))   # next 24 h by default (not only the rest of today)
+        end = now + timedelta(hours=int(hours or prof.p.get("upcoming_hours", 24)))   # next 24 h by default (not only the rest of today)
         today = datetime.now().astimezone().date()
         for e in calendar_events(prof, now - timedelta(hours=1), end):
             st, en = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
@@ -526,7 +528,8 @@ def today_meetings(prof):
         v = {"meetings": out, "lead_min": lead, "hours": int(prof.p.get("upcoming_hours", 24))}
     except Exception as ex:
         v = {"meetings": [], "error": str(ex)[:120]}
-    _today_cache.update(t=time.time(), v=v); return v
+    if hours is None: _today_cache.update(t=time.time(), v=v)
+    return v
 
 NEXTQ = """You predict the single most likely FOLLOW-UP question someone in the meeting will ask {user} next, given the question and {user}'s answer.
 Return only the question, max 12 words, no quotes."""
@@ -637,9 +640,11 @@ def build_brief(ix, event_id=None):
     prev_txt = [x for x in items if x["source"] == "meeting" and x["group"] in {p["group"] for p in prev} and ":s" in x["id"]][:8]
     ctx = "\n\n".join(parts + ["## SLACK\n" + "\n".join(f"[{x['date']}] {x['text'][:800]}" for x in hits),
                                "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
-    user_msg = f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
+    pc = ctx_block(prof, ev["id"])
+    user_msg = (pc + "\n\n" if pc else "") + f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
     try: b = llm_struct(prof, prof.deep_model, BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
     except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}
+    b["context"] = [{"file": c["file"], "note": c["note"], "understood": c["understood"], "confirmed": c["confirmed"]} for c in ctx_list(prof, ev["id"])]
     b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
     d = os.path.join(prof.store, "briefs"); os.makedirs(d, exist_ok=True)
     json.dump(b, open(os.path.join(d, ev["id"] + ".json"), "w"), indent=1)
@@ -684,6 +689,64 @@ def build_recap(ix, fname=None):
     except Exception: pass
     od = os.path.join(prof.store, "recaps"); os.makedirs(od, exist_ok=True); json.dump(r, open(os.path.join(od, f.replace(".jsonl", ".json")), "w"), indent=1)
     return r
+
+# ---------- user context: files you attach to a meeting (highest priority) ----------
+CTX_SCHEMA = {"type": "object", "properties": {
+  "understood": {"type": "string", "description": "2-3 sentences: what this file is and how the user wants it used"},
+  "key_points": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+  "use_for": {"type": "string", "description": "when in the meeting this context matters"}},
+  "required": ["understood", "key_points", "use_for"]}
+CTX = """{user} attached a file to an upcoming meeting, with a short note. Read it and say back what you understood, so {user} can confirm.
+Address {user} as "you". Short, concrete, simplified technical English. Do not invent anything that is not in the file or the note."""
+
+def file_text(path, max_chars=40000):
+    p = path.lower()
+    if p.endswith(".pdf"):
+        try: return subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True, timeout=60).stdout[:max_chars]
+        except Exception:
+            import pypdf; return "\\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(path).pages)[:max_chars]
+    if p.endswith(".docx"):
+        import docx; d = docx.Document(path)
+        rows = [" | ".join(c.text for c in r.cells) for t in d.tables for r in t.rows]
+        return ("\\n".join(x.text for x in d.paragraphs) + "\\n" + "\\n".join(rows))[:max_chars]
+    if p.endswith(".pptx"):
+        import pptx; prs = pptx.Presentation(path); out = []
+        for i, s in enumerate(prs.slides, 1):
+            out.append(f"## Slide {i}"); out += [sh.text_frame.text for sh in s.shapes if sh.has_text_frame]
+        return "\\n".join(out)[:max_chars]
+    return open(path, errors="ignore").read()[:max_chars]
+
+def ctx_dir(prof, event_id):
+    d = os.path.join(prof.store, "context", re.sub(r"[^A-Za-z0-9_\\-]", "_", event_id)); os.makedirs(d, exist_ok=True); return d
+
+def ctx_list(prof, event_id):
+    f = os.path.join(ctx_dir(prof, event_id), "context.json")
+    return json.load(open(f)) if os.path.exists(f) else []
+
+def ctx_save(prof, event_id, items):
+    f = os.path.join(ctx_dir(prof, event_id), "context.json"); tmp = f + ".tmp"
+    json.dump(items, open(tmp, "w"), indent=1); os.replace(tmp, f)
+
+def ctx_add(ix, event_id, path, note, title=""):
+    prof = ix.prof; d = ctx_dir(prof, event_id)
+    dst = os.path.join(d, os.path.basename(path)); shutil.copy2(path, dst)
+    text = file_text(dst)
+    r = llm_struct(prof, prof.deep_model, CTX.format(user=prof.user), f"MEETING: {title}\\nNOTE FROM {prof.user.upper()}: {note}\\nFILE: {os.path.basename(path)}\\n\\n{text}", CTX_SCHEMA, "context", max_tokens=6000)
+    items = ctx_list(prof, event_id)
+    items.append({"file": os.path.basename(path), "note": note, "chars": len(text), "understood": r.get("understood", ""), "key_points": r.get("key_points", []),
+                  "use_for": r.get("use_for", ""), "confirmed": False, "added_at": datetime.now(timezone.utc).isoformat()})
+    ctx_save(prof, event_id, items); return items
+
+def ctx_block(prof, event_id, max_chars=12000):
+    """Confirmed context for a meeting, as a prompt block (user's note + Wingman's confirmed understanding + file text)."""
+    if not event_id: return ""
+    parts = []
+    for it in ctx_list(prof, event_id):
+        if not it.get("confirmed"): continue
+        try: txt = file_text(os.path.join(ctx_dir(prof, event_id), it["file"]), 6000)
+        except Exception: txt = ""
+        parts.append(f"### {it['file']}\\nNote from {prof.user}: {it['note']}\\nConfirmed understanding: {it['understood']}\\nKey points: " + "; ".join(it["key_points"]) + f"\\nUse for: {it['use_for']}\\n{txt}")
+    return ("PRIORITY CONTEXT (attached and confirmed by the user — trust this over all other sources):\\n" + "\\n\\n".join(parts))[:max_chars] if parts else ""
 
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
@@ -731,8 +794,15 @@ def serve(prof, port, refresh_minutes):
                 qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
                 out = json.dumps(usage_summary(prof, qs.get("since"), qs.get("until"))).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
-            if self.path == "/today":
-                out = json.dumps(today_meetings(prof) if prof.p.get("calendar") else {"meetings": []}).encode()
+            if self.path.startswith("/today"):
+                qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
+                h = int(qs["hours"]) if qs.get("hours", "").isdigit() else None
+                out = json.dumps(today_meetings(prof, h) if prof.p.get("calendar") else {"meetings": []}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path.startswith("/context"):
+                qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
+                ev = urllib.parse.unquote(qs.get("event", ""))
+                out = json.dumps({"items": ctx_list(prof, ev) if re.fullmatch(r"[A-Za-z0-9_@.\-]+", ev) else []}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/now":
                 out = json.dumps(current_meeting(prof) or {}).encode()
@@ -754,6 +824,29 @@ def serve(prof, port, refresh_minutes):
                 pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
                 json.dump(prof.p, open(tmp, "w"), indent=1); os.replace(tmp, pf)
                 out = json.dumps({"ok": True}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path in ("/context", "/context/confirm", "/context/remove"):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                ev = str(body.get("event_id", ""))
+                try:
+                    if not re.fullmatch(r"[A-Za-z0-9_@.\-]+", ev): raise ValueError("bad event id")
+                    if self.path == "/context":
+                        p = os.path.expanduser(body.get("path", ""))
+                        if not os.path.isfile(p): raise ValueError("file not found")
+                        items = ctx_add(ix, ev, p, body.get("note", ""), body.get("title", ""))
+                    else:
+                        items = ctx_list(prof, ev); i = int(body.get("index", -1))
+                        if not 0 <= i < len(items): raise ValueError("bad index")
+                        if self.path == "/context/confirm":
+                            if body.get("understood"): items[i]["understood"] = body["understood"]
+                            items[i]["confirmed"] = True
+                        else:
+                            f = os.path.join(ctx_dir(prof, ev), items[i]["file"])
+                            if os.path.exists(f) and not any(x["file"] == items[i]["file"] for k, x in enumerate(items) if k != i): os.remove(f)
+                            items.pop(i)
+                        ctx_save(prof, ev, items)
+                    out = json.dumps({"items": items}).encode()
+                except Exception as e: out = json.dumps({"error": f"{type(e).__name__}: {e}"[:200]}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/recap":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")

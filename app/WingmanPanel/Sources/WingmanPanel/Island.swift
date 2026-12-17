@@ -47,7 +47,8 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var recap: Recap?; @Published var recapping = false
   @Published var started = ""
   @Published var showSettings = false
-  @Published var profile = ""   // a calendar meeting has started and we are not listening
+  @Published var profile = ""
+  @Published var showContext = false; @Published var dropHover = false   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   func spring(_ r: Double = 0.38, _ d: Double = 0.82) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: r, dampingFraction: d) }
   func doBank(_ deg: Double) {
@@ -86,6 +87,7 @@ struct IslandView: View {
   var onNext: () -> Void = {}; var onFeedback: (Bool) -> Void = { _ in }
   var onSay: (BriefQ) -> Void = { _ in }; var onCopyText: (String) -> Void = { _ in }
   var settings: SettingsModel = SettingsModel()
+  var ctx: ContextModel = ContextModel(); var onDropFiles: ([URL]) -> Void = { _ in }; var onCloseContext: () -> Void = {}
   @FocusState var focused: Bool
   @State var vote: Int = 0
   var sheetOpen: Bool { live.phase == .asked || (live.phase == .idle && !m.question.isEmpty) || m.manual }
@@ -102,7 +104,8 @@ struct IslandView: View {
   var body: some View {
     VStack(spacing: 8) {
       pill
-      if live.showSettings { SettingsView(s: settings).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      if live.showContext { ContextView(c: ctx, close: onCloseContext).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      else if live.showSettings { SettingsView(s: settings).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.97, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)), removal: .opacity)) }
       else if sheetOpen { sheet.transition(live.reduceMotion ? .opacity : .asymmetric(
@@ -114,6 +117,13 @@ struct IslandView: View {
     .frame(width: 880, height: 700, alignment: .top)
     .animation(live.spring(0.42, 0.8), value: live.showBrief)
     .animation(live.spring(0.42, 0.8), value: live.showSettings)
+    .animation(live.spring(0.42, 0.8), value: live.showContext)
+    .onDrop(of: [.fileURL], isTargeted: $live.dropHover) { providers in
+      var urls: [URL] = []; let g = DispatchGroup()
+      for p in providers { g.enter(); _ = p.loadObject(ofClass: URL.self) { u, _ in if let u { urls.append(u) }; g.leave() } }
+      g.notify(queue: .main) { if !urls.isEmpty { onDropFiles(urls) } }
+      return true
+    }
     .animation(live.spring(0.42, 0.8), value: sheetOpen)
     .animation(live.spring(), value: live.phase)
   }
@@ -122,7 +132,8 @@ struct IslandView: View {
     HStack(spacing: 12) {
       WingView(spread: live.phase == .idle || live.phase == .landed ? 0 : 0.15 + live.level * 0.85, bank: live.bank, color: C1)
         .frame(width: 26, height: 26).animation(live.reduceMotion ? nil : .interpolatingSpring(stiffness: 170, damping: 14), value: live.level)
-      Text(title).font(.system(size: 13.5, weight: .medium)).foregroundColor(m.asked && live.phase == .asked ? LIVE : C1).lineLimit(1).truncationMode(.tail).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: title.count < 44, vertical: false)
+      if live.dropHover { Text("Drop to add context").font(.system(size: 13.5, weight: .medium)).foregroundColor(LIVE) } else {
+      Text(title).font(.system(size: 13.5, weight: .medium)).foregroundColor(m.asked && live.phase == .asked ? LIVE : C1).lineLimit(1).truncationMode(.tail).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: title.count < 44, vertical: false) }
       if live.phase == .pre, live.started.isEmpty, let d = live.brief?.startDate {
         TimelineView(.periodic(from: .now, by: 20)) { ctx in
           let mins = Int(d.timeIntervalSince(ctx.date) / 60)
@@ -155,7 +166,7 @@ struct IslandView: View {
       hints.fixedSize()
     }
     .padding(.horizontal, 14).frame(height: 44).fixedSize()
-    .background(Capsule().fill(Color.black)).overlay(Capsule().stroke(Color.white.opacity(0.08)))
+    .background(Capsule().fill(Color.black)).overlay(Capsule().stroke(live.dropHover ? LIVE.opacity(0.7) : Color.white.opacity(0.08), style: StrokeStyle(lineWidth: live.dropHover ? 1.5 : 1, dash: live.dropHover ? [5, 4] : [])))
     .onAppear { focused = true }
   }
 

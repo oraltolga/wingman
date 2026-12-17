@@ -57,7 +57,7 @@ struct Head: Decodable { let sources: [Source] }
 final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
-  let m = Model(); let live = Live(); let settings = SettingsModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
+  let m = Model(); let live = Live(); let settings = SettingsModel(); let ctx = ContextModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
   let listener = Listener()
@@ -87,7 +87,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
     p.hidesOnDeactivate = false
     p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
-      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings))
+      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() }))
     panel = p
     m.onDone = { [weak self] in self?.afterAnswer() }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
@@ -100,6 +100,12 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       DispatchQueue.main.asyncAfter(deadline: .now() + 12) { print("SELFTEST " + self.m.status + " · sources \(self.m.sources.count) · chars \(self.m.answer.count)"); fflush(stdout); NSApp.terminate(nil) }
     }
     if let i = args.firstIndex(of: "--demo-phase"), i + 1 < args.count { demo(args[i + 1]) }
+    if let i = args.firstIndex(of: "--demo-drop"), i + 1 < args.count {
+      dropFiles([URL(fileURLWithPath: args[i + 1])])
+      if let j = args.firstIndex(of: "--demo-note"), j + 1 < args.count {
+        let note = args[j + 1]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let p = self.ctx.meetings.first(where: { $0.title.contains(ProcessInfo.processInfo.environment["WINGMAN_DEMO_MATCH"] ?? "~") }) { self.ctx.pick = p }; self.ctx.note = note; self.ctx.add() } }
+    }
   }
 
   // ----- keys -----
@@ -107,6 +113,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
+    case kVK_Escape where live.showContext: closeContext(); return nil
     case kVK_Escape where live.showSettings: withAnimation(live.spring()) { live.showSettings = false }; rebuildListenMode(); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .landed: set(.idle); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .pre && !live.started.isEmpty: live.started = ""; set(.idle); hideIfIdle(); return nil
@@ -123,6 +130,14 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     }
   }
   var sheetOpen: Bool { live.phase == .asked || m.manual }
+  // ----- context: files dropped on the pill / brief -----
+  func dropFiles(_ urls: [URL]) {
+    ctx.files = urls; ctx.note = ""; ctx.result = nil; ctx.done = false; ctx.error = ""; ctx.editing = false
+    ctx.load(ports: profiles.isEmpty ? [m.port] : profiles.map { String($0.port) }, prefer: live.showBrief ? live.brief?.event_id : nil)
+    live.showBrief = false; live.showSettings = false
+    withAnimation(live.spring()) { live.showContext = true }; surface(key: true)
+  }
+  func closeContext() { withAnimation(live.spring()) { live.showContext = false }; refreshBrief(); if live.phase == .idle && !m.manual { hideIfIdle() } }
   func close() {
     m.manual = false
     if listener.running { set(.listening) } else { set(.idle); m.question = ""; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.hideIfIdle() } }

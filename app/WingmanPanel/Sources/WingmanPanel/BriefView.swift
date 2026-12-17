@@ -4,7 +4,9 @@ import AppKit
 struct BriefPerson: Decodable, Hashable { let name: String; let cares_about: String }
 struct BriefRaise: Decodable, Hashable { let point: String; let why: String; let comment: String; let anchor: String? }
 struct BriefQ: Decodable, Hashable { let q: String; let say: String; let deep: String? }
+struct BriefCtx: Decodable, Hashable { let file: String; let note: String; let understood: String; let confirmed: Bool }
 struct Brief: Decodable {
+  let context: [BriefCtx]?
   let event_id: String?; let title: String?; let start: String?; let attendees: Int?
   let purpose: String?; let your_stake: String?; let open_threads: [String]?; let people: [BriefPerson]?
   let raise: [BriefRaise]?; let likely_questions: [BriefQ]?; let docs: [String]?; let error: String?
@@ -42,6 +44,17 @@ struct BriefView: View {
           Text("\(b.attendees ?? 0) people").font(.system(size: 12)).foregroundColor(C4)
         }
       }.padding(.horizontal, 6).padding(.bottom, 12)
+      if let cx = b.context?.filter({ $0.confirmed }), !cx.isEmpty {
+        card(0.15, delay: 0.0) {
+          label("Your context", "on top of every source")
+          ForEach(cx, id: \.self) { x in
+            HStack(alignment: .top, spacing: 8) {
+              Image(systemName: "checkmark.circle.fill").foregroundColor(LIVE).font(.system(size: 12))
+              VStack(alignment: .leading, spacing: 2) { Text(x.file).font(.system(size: 12.5, weight: .medium)).foregroundColor(C1); Text(x.understood).font(.system(size: 12)).foregroundColor(C3).lineLimit(2) }
+            }.padding(.vertical, 3)
+          }
+        }.padding(.bottom, 10)
+      }
       card(0.125, delay: 0.04) { label("Your stake"); Text(b.your_stake ?? "").font(.system(size: 14.5)).foregroundColor(C1).lineSpacing(2) }
       section("Your moves")
       HStack(alignment: .top, spacing: 10) {
