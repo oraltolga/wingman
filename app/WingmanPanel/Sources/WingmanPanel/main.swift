@@ -1,0 +1,152 @@
+import AppKit
+import SwiftUI
+import Carbon.HIToolbox
+
+// Wingman panel: Option+Space opens a floating Island (hidden from screen share).
+// Type a question, Enter -> answer streams from the local Ask service (127.0.0.1).
+
+struct Source: Identifiable, Decodable { let n: Int; let source: String; let title: String; let date: String; let url: String?; var id: Int { n } }
+struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; let t_total_s: Double? }
+
+@MainActor final class Model: ObservableObject {
+  @Published var question = ""
+  @Published var answer = ""
+  @Published var sources: [Source] = []
+  @Published var status = "Ask anything about your meetings, Slack, Jira, GitLab"
+  @Published var busy = false
+  var firstWordAt: Double? = nil
+  var task: Task<Void, Never>?
+  let port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
+
+  func ask(onDone: ((Double?, Double?) -> Void)? = nil) {
+    let q = question.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return }
+    task?.cancel(); answer = ""; sources = []; busy = true; status = "Searching…"; firstWordAt = nil
+    let t0 = CACurrentMediaTime()
+    task = Task {
+      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ask")!)
+      req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q]); req.timeoutInterval = 120
+      do {
+        let (bytes, _) = try await URLSession.shared.bytes(for: req)
+        var buf = Data(); var inFooter = false; var footer = Data()
+        for try await b in bytes {
+          if b == 0x1e { inFooter = true; continue }
+          if inFooter { footer.append(b); continue }
+          buf.append(b)
+          if let s = String(data: buf, encoding: .utf8) {
+            if firstWordAt == nil && !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstWordAt = CACurrentMediaTime() - t0 }
+            answer += s; buf.removeAll()
+          }
+        }
+        answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let f = try? JSONDecoder().decode(Footer.self, from: footer) {
+          sources = f.sources
+          status = String(format: "first word %.1fs · total %.1fs · %d sources", f.t_first_word_s ?? 0, f.t_total_s ?? 0, f.sources.count)
+        } else { status = "done" }
+        busy = false; onDone?(firstWordAt, CACurrentMediaTime() - t0)
+      } catch {
+        busy = false; status = "Ask service not reachable on 127.0.0.1:\(port)"; onDone?(nil, nil)
+      }
+    }
+  }
+}
+
+final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
+
+struct IslandView: View {
+  @ObservedObject var m: Model
+  @FocusState var focused: Bool
+  let c1 = Color(red: 0.97, green: 0.97, blue: 0.97), c2 = Color(red: 0.82, green: 0.84, blue: 0.88), c3 = Color(red: 0.54, green: 0.56, blue: 0.60)
+  var body: some View {
+    VStack(spacing: 8) {
+      HStack(spacing: 10) {
+        Circle().fill(m.busy ? Color(red: 0.15, green: 0.65, blue: 0.27) : c3).frame(width: 6, height: 6)
+        Text("Wingman").foregroundColor(c1).font(.system(size: 12.5, weight: .medium))
+        TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
+          .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
+          .onSubmit { m.ask() }
+        Text("⌥Space").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
+      }
+      .padding(.horizontal, 14).frame(width: 740, height: 38)
+      .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 19))
+      HStack(alignment: .top, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("SOURCES").foregroundColor(c3).font(.system(size: 10, weight: .semibold)).kerning(1.4)
+          ScrollView { VStack(alignment: .leading, spacing: 6) {
+            ForEach(m.sources) { s in
+              Button(action: { if let u = s.url, let url = URL(string: u) { NSWorkspace.shared.open(url) } }) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("S\(s.n) · \(s.source.uppercased()) · \(s.date)").foregroundColor(c3).font(.system(size: 9.5, weight: .semibold))
+                  Text(s.title).foregroundColor(c1).font(.system(size: 11.5)).lineLimit(2).multilineTextAlignment(.leading)
+                }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                 .background(Color(white: 0.10)).clipShape(RoundedRectangle(cornerRadius: 7))
+              }.buttonStyle(.plain)
+            }
+          } }
+        }.frame(width: 230)
+        VStack(alignment: .leading, spacing: 8) {
+          Text("ANSWER").foregroundColor(c3).font(.system(size: 10, weight: .semibold)).kerning(1.4)
+          ScrollView {
+            Text((try? AttributedString(markdown: m.answer, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(m.answer))
+              .foregroundColor(c1).font(.system(size: 13.5)).lineSpacing(3).textSelection(.enabled)
+              .frame(maxWidth: .infinity, alignment: .topLeading)
+          }
+          Text(m.status).foregroundColor(c3).font(.system(size: 10.5, design: .monospaced))
+        }
+        .padding(12).frame(width: 470, height: 300)       // fixed size: streaming never moves layout
+        .background(Color(white: 0.10)).clipShape(RoundedRectangle(cornerRadius: 9))
+      }
+      .padding(12).frame(width: 740, height: 324)
+      .background(Color(red: 0.06, green: 0.063, blue: 0.067)).clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+    .frame(width: 760, height: 380)
+    .onAppear { focused = true }
+  }
+}
+
+@MainActor final class App: NSObject, NSApplicationDelegate {
+  let m = Model(); var panel: KeyPanel!; var hk: EventHotKeyRef?
+  func applicationDidFinishLaunching(_ n: Notification) {
+    let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 380), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .statusBar
+    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none; p.hidesOnDeactivate = false
+    p.contentView = NSHostingView(rootView: IslandView(m: m))
+    if let s = NSScreen.main { let f = s.visibleFrame; p.setFrameOrigin(NSPoint(x: f.midX - 380, y: f.maxY - 390)) }
+    panel = p
+    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+      if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }; return e }
+    registerHotKey()
+    let args = CommandLine.arguments
+    if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
+      show(); m.question = args[i + 1]
+      m.ask { first, total in
+        let r: [String: Any] = ["first_word_s": first ?? -1, "total_s": total ?? -1, "answer_chars": self.m.answer.count, "sources": self.m.sources.count,
+                                "sharing_state_none": self.panel.sharingType == .none, "frame": NSStringFromRect(self.panel.frame), "wid": self.panel.windowNumber, "status": self.m.status]
+        print("SELFTEST " + String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!); fflush(stdout)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { NSApp.terminate(nil) }
+      }
+    }
+  }
+  func show() {
+    panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
+  }
+  func hide() {
+    NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 0 }, completionHandler: { MainActor.assumeIsolated { self.panel.orderOut(nil) } })
+  }
+  func toggle() { panel.isVisible && panel.alphaValue > 0.5 ? hide() : show() }
+  func registerHotKey() {
+    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
+      let me = Unmanaged<App>.fromOpaque(ud!).takeUnretainedValue(); DispatchQueue.main.async { me.toggle() }; return noErr
+    }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+    let id = EventHotKeyID(signature: OSType(0x57494E47), id: 1)
+    RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &hk)
+  }
+}
+
+MainActor.assumeIsolated {
+  let app = NSApplication.shared; let d = App(); app.delegate = d; app.setActivationPolicy(.accessory)
+  withExtendedLifetime(d) { app.run() }
+}
