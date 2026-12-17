@@ -36,6 +36,8 @@ class Profile:
         self.store = os.path.expanduser(self.p["store"]); os.makedirs(self.store, exist_ok=True)
         m = self.p["models"]
         self.base = m["base_url"]; self.key = read_var(m["key_file"], m["key_var"])
+        self.http = httpx.Client(timeout=120, headers={"Authorization": "Bearer " + self.key}, http2=False,
+                                 limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=300))
         self.embed_model, self.parse_model, self.answer_model = m["embed"], m["parse"], m["answer"]
         self.user = self.p.get("user_name", "the user")
         self.since = self.p.get("since", (date.today() - timedelta(days=60)).isoformat())
@@ -151,7 +153,7 @@ class Index:
     def embed(self, texts):
         out = []
         for i in range(0, len(texts), 200):
-            r = httpx.post(f"{self.prof.base}/embeddings", headers={"Authorization": "Bearer " + self.prof.key},
+            r = self.prof.http.post(f"{self.prof.base}/embeddings",
                            json={"model": self.prof.embed_model, "input": [t[:6000] for t in texts[i:i + 200]]}, timeout=120)
             r.raise_for_status(); out += [d["embedding"] for d in r.json()["data"]]
         a = np.array(out, dtype=np.float32); return a / np.linalg.norm(a, axis=1, keepdims=True)
@@ -220,13 +222,12 @@ def llm(prof, model, system, user, json_mode=False, stream=False):
     body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     if model.startswith("gpt-5"): body["reasoning_effort"] = "none"
     if json_mode: body["response_format"] = {"type": "json_object"}
-    h = {"Authorization": "Bearer " + prof.key}
     if not stream:
-        r = httpx.post(f"{prof.base}/chat/completions", headers=h, json=body, timeout=60); r.raise_for_status()
+        r = prof.http.post(f"{prof.base}/chat/completions", json=body, timeout=60); r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]
     body["stream"] = True
     def gen():
-        with httpx.stream("POST", f"{prof.base}/chat/completions", headers=h, json=body, timeout=60) as r:
+        with prof.http.stream("POST", f"{prof.base}/chat/completions", json=body, timeout=60) as r:
             for line in r.iter_lines():
                 if line.startswith("data: ") and not line.endswith("[DONE]"):
                     d = json.loads(line[6:]); ch = d["choices"][0]["delta"].get("content") if d.get("choices") else None
@@ -241,15 +242,12 @@ def retrieve(ix, q):
     prof = ix.prof; today = date.today(); t0 = time.time()
     pr = {}
     th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, PARSE.format(user=prof.user, today=today), q, json_mode=True))); th.start()
-    qe = ix.embed([q])[0]; th.join(); pq = json.loads(pr.get("p") or "{}")
+    qe = ix.embed([q])[0]; t_emb = time.time() - t0; th.join(); pq = json.loads(pr.get("p") or "{}"); t_parse = time.time() - t0
     with ix.lock:
         items, E = ix.items, ix.E
         dense = E @ qe
         sq = pq.get("search"); sq = " ".join(sq) if isinstance(sq, list) else (sq or "")
-        if sq.strip():
-            try: dense = np.maximum(dense, E @ ix.embed([sq.strip()])[0])
-            except Exception: pass
-        sc = dense + 0.15 * ix.bm25(q + " " + str(pq.get("search") or "")) + np.array([recency(x["date"], today) for x in items], np.float32)
+        sc = dense + 0.15 * ix.bm25(q + " " + sq) + np.array([recency(x["date"], today) for x in items], np.float32)
     ids = [i.lower() for i in re.findall(r"[A-Za-z]+-\d+|!\d+", q)]
     ppl = [p.lower() for p in pq.get("people") or []]; srcs = set(pq.get("sources") or [])
     def ok(x):
@@ -274,13 +272,27 @@ def retrieve(ix, q):
         per[g] = per.get(g, 0) + 1; top.append(i)
         if len(top) >= k: break
     if intent in ("when", "list"): top.sort(key=lambda i: items[i]["date"])
+    pq["_t"] = {"embed": round(t_emb, 2), "parse_done": round(t_parse, 2), "retrieve": round(time.time() - t0, 2)}
     return pq, [items[i] for i in top], found, time.time() - t0
 
-def answer(ix, q):
-    pq, srcs, found, t_ret = retrieve(ix, q)
+DEPTH = {
+  "brief": "",
+  "say": "\nFORMAT OVERRIDE: write 2-3 natural sentences {user} can say out loud in the meeting. No bullets. Put the source tags at the very end, e.g. [S1][S3].",
+  "deep": "\nFORMAT OVERRIDE: 5-8 bullets. Include the key evidence (short quotes), dates, who decided what, and open questions. Cite [S#] on every bullet.",
+}
+_cache = {}
+def answer(ix, q, depth="brief"):
+    key = q.strip().lower()
+    if key in _cache and time.time() - _cache[key][4] < 600:
+        pq, srcs, found, t_ret, _ = _cache[key]; t_ret = 0.0
+    else:
+        pq, srcs, found, t_ret = retrieve(ix, q); _cache[key] = (pq, srcs, found, t_ret, time.time())
+        if len(_cache) > 50: _cache.pop(next(iter(_cache)))
+    if depth == "deep" and len(srcs) < 14:
+        pass
     note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
     ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
-    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
@@ -301,10 +313,11 @@ def serve(prof, port, refresh_minutes):
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
         def do_POST(self):
             if self.path != "/ask": self.send_error(404); return
-            q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}").get("q", "").strip()
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+            q = body.get("q", "").strip(); depth = body.get("depth", "brief")
             if not q: self.send_error(400); return
-            t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q)
-            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.end_headers()
+            t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q, depth)
+            self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Cache-Control", "no-cache"); self.end_headers()
             first = None
             for ch in stream:
                 if first is None: first = time.time() - t0

@@ -14,18 +14,21 @@ struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; l
   @Published var sources: [Source] = []
   @Published var status = "Ask anything about your meetings, Slack, Jira, GitLab"
   @Published var busy = false
+  @Published var depth = "brief"
+  var asked = ""
   var firstWordAt: Double? = nil
   var task: Task<Void, Never>?
   let port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
 
   func ask(onDone: ((Double?, Double?) -> Void)? = nil) {
     let q = question.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return }
+    if q != asked { depth = depth == "brief" ? "brief" : depth }; asked = q
     task?.cancel(); answer = ""; sources = []; busy = true; status = "Searching…"; firstWordAt = nil
     let t0 = CACurrentMediaTime()
     task = Task {
       var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ask")!)
       req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q]); req.timeoutInterval = 120
+      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "depth": depth]); req.timeoutInterval = 120
       do {
         let (bytes, _) = try await URLSession.shared.bytes(for: req)
         var buf = Data(); var inFooter = false; var footer = Data()
@@ -36,9 +39,12 @@ struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; l
           if let s = String(data: buf, encoding: .utf8) {
             if firstWordAt == nil && !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstWordAt = CACurrentMediaTime() - t0 }
             answer += s; buf.removeAll()
+            if answer.hasPrefix("- ") { answer = "• " + answer.dropFirst(2) }
+            answer = answer.replacingOccurrences(of: "\n- ", with: "\n• ")
           }
         }
         answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+          .replacingOccurrences(of: "\n- ", with: "\n• ").replacingOccurrences(of: "^- ", with: "• ", options: .regularExpression)
         if let f = try? JSONDecoder().decode(Footer.self, from: footer) {
           sources = f.sources
           status = String(format: "first word %.1fs · total %.1fs · %d sources", f.t_first_word_s ?? 0, f.t_total_s ?? 0, f.sources.count)
@@ -85,7 +91,20 @@ struct IslandView: View {
           } }
         }.frame(width: 230)
         VStack(alignment: .leading, spacing: 8) {
-          Text("ANSWER").foregroundColor(c3).font(.system(size: 10, weight: .semibold)).kerning(1.4)
+          HStack(spacing: 4) {
+            ForEach([("brief", "Brief"), ("say", "Say it"), ("deep", "Deep")], id: \.0) { d in
+              Button(action: { m.depth = d.0; m.ask() }) {
+                Text(d.1).font(.system(size: 11, weight: .medium)).foregroundColor(m.depth == d.0 ? c1 : c3)
+                  .padding(.horizontal, 10).padding(.vertical, 4)
+                  .background(m.depth == d.0 ? Color(white: 0.17) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 5))
+              }.buttonStyle(.plain)
+            }
+            Spacer()
+            Button(action: { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.answer, forType: .string); m.status = "copied" }) {
+              Text("Copy").font(.system(size: 11, weight: .medium)).foregroundColor(c2)
+                .padding(.horizontal, 10).padding(.vertical, 4).overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.08)))
+            }.buttonStyle(.plain).disabled(m.answer.isEmpty)
+          }.padding(3).background(Color(white: 0.07)).clipShape(RoundedRectangle(cornerRadius: 7))
           ScrollView {
             Text((try? AttributedString(markdown: m.answer, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(m.answer))
               .foregroundColor(c1).font(.system(size: 13.5)).lineSpacing(3).textSelection(.enabled)
@@ -120,6 +139,7 @@ struct IslandView: View {
     let args = CommandLine.arguments
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
       show(); m.question = args[i + 1]
+      if let j = args.firstIndex(of: "--depth"), j + 1 < args.count { m.depth = args[j + 1] }
       m.ask { first, total in
         let r: [String: Any] = ["first_word_s": first ?? -1, "total_s": total ?? -1, "answer_chars": self.m.answer.count, "sources": self.m.sources.count,
                                 "sharing_state_none": self.panel.sharingType == .none, "frame": NSStringFromRect(self.panel.frame), "wid": self.panel.windowNumber, "status": self.m.status]
