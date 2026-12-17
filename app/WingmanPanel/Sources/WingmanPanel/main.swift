@@ -159,9 +159,9 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     return s
   }
   func onMeetingLine(_ speaker: String, _ text: String) {
-    guard speaker == "others", live.phase != .asked || Date().timeIntervalSince(lastTrigger) > 25 else { return }
+    guard speaker == "others" else { return }
     let s = askedScore(text)
-    if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 20 {
+    if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 8 {   // a new strong question replaces the current one
       lastTrigger = Date(); live.doBank(14)
       m.question = text; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false
       set(.asked); surface(key: false); m.ask()
