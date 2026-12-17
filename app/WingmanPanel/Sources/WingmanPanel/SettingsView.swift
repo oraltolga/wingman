@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 @MainActor final class SettingsModel: ObservableObject {
-  @Published var hours = 24; @Published var lead = 10; @Published var batch = "08:00"; @Published var minPeople = 2
+  @Published var evening = "Off"; @Published var hours = 24; @Published var lead = 10; @Published var batch = "08:00"; @Published var minPeople = 2
   @Published var glossary: [(String, String)] = []
   @Published var listenMode = UserDefaults.standard.string(forKey: "listenMode") ?? "ask"
   @Published var showPill = UserDefaults.standard.object(forKey: "showBriefPill") as? Bool ?? true
@@ -12,7 +12,7 @@ import AppKit
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(port)/settings")!) { d, _, _ in
       guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
       DispatchQueue.main.async {
-        self.hours = j["upcoming_hours"] as? Int ?? 24; self.lead = j["brief_lead_min"] as? Int ?? 10; self.batch = (j["brief_morning_batch"] as? String) ?? "Off"; self.minPeople = j["brief_min_people"] as? Int ?? 2
+        self.hours = j["upcoming_hours"] as? Int ?? 24; let ev = (j["brief_evening_batch"] as? String) ?? ""; self.evening = ev.isEmpty ? "Off" : ev; self.lead = j["brief_lead_min"] as? Int ?? 10; self.batch = (j["brief_morning_batch"] as? String) ?? "Off"; self.minPeople = j["brief_min_people"] as? Int ?? 2
         self.glossary = ((j["glossary"] as? [String: String]) ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
       }
     }.resume()
@@ -20,7 +20,7 @@ import AppKit
   func save() {
     UserDefaults.standard.set(listenMode, forKey: "listenMode"); UserDefaults.standard.set(showPill, forKey: "showBriefPill")
     var g: [String: String] = [:]; for (k, v) in glossary where !k.trimmingCharacters(in: .whitespaces).isEmpty { g[k] = v }
-    let body: [String: Any] = ["upcoming_hours": hours, "brief_lead_min": lead, "brief_morning_batch": batch == "Off" ? "" : batch, "brief_min_people": minPeople, "glossary": g]
+    let body: [String: Any] = ["brief_evening_batch": evening == "Off" ? "" : evening, "upcoming_hours": hours, "brief_lead_min": lead, "brief_morning_batch": batch == "Off" ? "" : batch, "brief_min_people": minPeople, "glossary": g]
     var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/settings")!); req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try? JSONSerialization.data(withJSONObject: body)
     URLSession.shared.dataTask(with: req) { _, r, _ in DispatchQueue.main.async { self.saved = (r as? HTTPURLResponse)?.statusCode == 200 ? "saved" : "service not reachable" } }.resume()
@@ -61,6 +61,7 @@ struct SettingsView: View {
       row("Morning batch", "Build briefs for all of today's meetings") { Seg(options: [("Off", "Off"), ("07:30", "07:30"), ("08:00", "08:00"), ("09:00", "09:00")], value: $s.batch) }
       row("Upcoming meetings", "Widget and day view") {
         Seg(options: [("12", "12 h"), ("24", "24 h"), ("48", "48 h")], value: Binding(get: { String(s.hours) }, set: { s.hours = Int($0) ?? 24 })) }
+      row("Evening batch", "Build tomorrow's briefs the evening before") { Seg(options: [("Off", "Off"), ("18:00", "18:00"), ("20:00", "20:00"), ("22:00", "22:00")], value: $s.evening) }
       row("Refresh before each meeting") {
         Seg(options: [("5", "5"), ("10", "10"), ("15", "15"), ("30", "30 min")], value: Binding(get: { String(s.lead) }, set: { s.lead = Int($0) ?? 10 })) }
       row("Brief only for meetings with at least") {

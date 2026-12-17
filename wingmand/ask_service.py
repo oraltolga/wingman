@@ -389,7 +389,14 @@ def retrieve(ix, q):
     pr = {}
     gl = prof.p.get("glossary") or {}
     sysp = PARSE.format(user=prof.user, today=today) + ("\nGLOSSARY (use it for search/expand):\n" + "\n".join(f"- {k}: {v}" for k, v in gl.items()) if gl else "")
-    th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, sysp, q, json_mode=True))); th.start()
+    # fast path: skip the parse call when the question has no dates, names, sources, "last/when/which" or ticket ids
+    words_ = q.split()
+    needs = bool(re.search(r"(?i)\b(today|yesterday|tomorrow|last|latest|recent|week|month|year|since|before|after|when|which|list|who|slack|jira|gitlab|meeting|call|q[1-4]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|monday|tuesday|wednesday|thursday|friday)\b", q)) \
+            or bool(re.search(r"\b[A-Z]{2,6}-?\d{2,6}\b", q)) or any(w[:1].isupper() and i > 0 and w.lower() not in ("i",) for i, w in enumerate(words_))
+    if needs:
+        th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, sysp, q, json_mode=True, kind="parse"))); th.start()
+    else:
+        th = threading.Thread(target=lambda: pr.update(p=json.dumps({"intent": "other", "search": q}))); th.start()
     qe = ix.embed([q], query=True)[0]; t_emb = time.time() - t0; th.join(); pq = json.loads(pr.get("p") or "{}"); t_parse = time.time() - t0
     with ix.lock:
         items, E = ix.items, ix.E
@@ -675,7 +682,7 @@ def build_brief(ix, event_id=None):
                                "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
     pc = ctx_block(prof, ev["id"])
     user_msg = (pc + "\n\n" if pc else "") + f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
-    try: b = llm_struct(prof, prof.deep_model, BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
+    try: b = llm_struct(prof, prof.p.get("models", {}).get("brief", prof.deep_model), BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
     except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}
     b["context"] = [{"file": c["file"], "note": c["note"], "understood": c["understood"], "confirmed": c["confirmed"]} for c in ctx_list(prof, ev["id"])]
     b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
@@ -714,7 +721,7 @@ def build_recap(ix, fname=None):
     lines = [json.loads(l) for l in open(os.path.join(d, f)) if l.strip()]
     if not lines: return {"file": f, "summary": [], "decisions": [], "my_actions": [], "others_actions": []}
     txt = "\n".join((prof.user if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", "") for x in lines)[-60000:]
-    r = llm_struct(prof, prof.deep_model, RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
+    r = llm_struct(prof, prof.p.get("models", {}).get("recap", prof.deep_model), RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
     r["file"] = f; r["lines"] = len(lines)
     try:
         st = datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone().astimezone(timezone.utc).isoformat()
@@ -911,7 +918,7 @@ def serve(prof, port, refresh_minutes):
             time.sleep(refresh_minutes * 60)
     threading.Thread(target=loop, daemon=True).start()
     def brief_loop():
-        done = set(); batch_day = None
+        done = set(); batch_day = None; eve_day = None
         while True:
             lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
             try:
@@ -921,6 +928,13 @@ def serve(prof, port, refresh_minutes):
                     batch_day = now_local.date(); end = datetime.now().astimezone().replace(hour=23, minute=59)
                     for e in calendar_events(prof, datetime.now(timezone.utc), end):
                         if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
+                # evening batch: tomorrow's meetings, built the evening before
+                eve_at = prof.p.get("brief_evening_batch", "")
+                if eve_at and now_local.strftime("%H:%M") >= eve_at and eve_day != now_local.date():
+                    eve_day = now_local.date()
+                    t0 = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                    for e in calendar_events(prof, t0, t0 + timedelta(days=1)):
+                        if len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
                 # refresh shortly before each meeting
                 ev = find_event(prof, tok, None, within_min=lead + 1)
                 if ev and ev.get("id") not in done:
@@ -943,7 +957,7 @@ def serve(prof, port, refresh_minutes):
                 out = json.dumps(connections(prof, refresh="refresh=1" in self.path)).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/settings":
-                keys = ("brief_lead_min", "brief_morning_batch", "glossary", "brief_min_people", "upcoming_hours")
+                keys = ("brief_lead_min", "brief_morning_batch", "brief_evening_batch", "glossary", "brief_min_people", "upcoming_hours")
                 out = json.dumps({k: prof.p.get(k) for k in keys}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path.startswith("/usage"):
@@ -974,7 +988,7 @@ def serve(prof, port, refresh_minutes):
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/settings":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
-                allowed = {"brief_lead_min": int, "brief_morning_batch": str, "glossary": dict, "brief_min_people": int, "upcoming_hours": int}
+                allowed = {"brief_lead_min": int, "brief_morning_batch": str, "brief_evening_batch": str, "glossary": dict, "brief_min_people": int, "upcoming_hours": int}
                 for k, t in allowed.items():
                     if k in body and (body[k] is None or isinstance(body[k], t)): prof.p[k] = body[k]
                 pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
