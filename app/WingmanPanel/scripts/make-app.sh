@@ -27,5 +27,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSAudioCaptureUsageDescription</key><string>Wingman transcribes the meeting audio on this Mac. No audio is stored.</string>
 </dict></plist>
 PLIST
-codesign --force --deep -s - "$APP" >/dev/null
+# stable identity keeps macOS permissions (mic, system audio) across rebuilds; falls back to ad-hoc
+SIGN_ID="${SIGN_ID:-Wingman Local}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\""; then codesign --force --deep -s "$SIGN_ID" "$APP" >/dev/null 2>&1
+else codesign --force --deep -s - "$APP" >/dev/null; fi
 echo "$APP"

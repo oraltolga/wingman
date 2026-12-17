@@ -9,3 +9,6 @@ scripts/make-app.sh                       # builds ~/Applications/Wingman.app (D
 WINGMAN_ALLOW_CAPTURE=1 …                 # dev only: allow screenshots
 ```
 Icons: put `assets/Wingman.icns` and `assets/MenuBarIcon.png` (+ `@2x`) before running `make-app.sh`.
+
+## Signing
+`make-app.sh` signs with a local identity named `Wingman Local` when it exists (so macOS keeps mic / system-audio permissions across rebuilds), otherwise ad-hoc. Create one once with openssl (codeSigning EKU) and `security import … -T /usr/bin/codesign`, or set `SIGN_ID` to your own identity.
