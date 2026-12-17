@@ -15,9 +15,16 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
 #wing path{fill:var(--t1);transform-box:view-box;transform-origin:18px 84px}
 #ptext{font-size:13.5px;color:var(--t1);font-weight:510;letter-spacing:-.1px}
 #pmeta{font-size:12px;color:var(--t3);font-family:"SF Mono",ui-monospace,monospace}
-#livedot{width:7px;height:7px;border-radius:50%;background:var(--live);opacity:0;transition:opacity .2s}
-#ghost{font-size:13px;color:var(--t2);max-width:0;overflow:hidden;opacity:0}
+#livedot{width:7px;height:7px;border-radius:50%;background:var(--live);opacity:0}
+#ghost{font-size:13px;color:var(--t2);max-width:0;overflow:hidden;opacity:0;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto}
 #ghost b{color:var(--t1);font-weight:510}
+#hints{display:flex;gap:10px;align-items:center;margin-left:6px;flex:0 0 auto}
+.h{display:flex;gap:5px;align-items:center;font-size:11.5px;color:var(--t3);white-space:nowrap}
+.h .kbd{color:var(--t2)}
+#pill{width:auto}
+.btn{display:inline-flex;gap:7px;align-items:center;cursor:pointer}
+.btn .kbd{padding:0 5px;font-size:10px}
+.btn.flash{background:#2a2b2f}
 .kbd{font-family:"SF Mono",monospace;font-size:10.5px;color:var(--t3);border:1px solid var(--b);border-radius:5px;padding:1px 6px}
 #sheet{margin-top:8px;width:760px;background:var(--panel);border:1px solid var(--b);border-radius:18px;overflow:hidden;height:0;opacity:0;transform-origin:50% 0}
 #sheetin{display:grid;grid-template-columns:240px 1fr;gap:12px;padding:12px;height:330px}
@@ -55,19 +62,19 @@ body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-s
    </svg>
    <span id="ptext">Wingman</span><span id="livedot"></span><span id="pmeta"></span>
    <span id="ghost"></span>
-   <span class="kbd" id="hk">⌥Space</span>
+   <span id="hints"></span>
   </div>
   <div id="sheet"><div id="sheetin">
    <div id="srcs"><div style="font-size:10px;letter-spacing:1.4px;font-weight:590;color:var(--t4);margin-bottom:8px">SOURCES</div></div>
    <div id="answer"><div id="q"></div><div id="atext"></div><div id="fu"></div>
-    <div id="actions"><span class="btn">Copy</span><span class="btn">Deep</span><span class="btn">👍</span><span class="btn">👎</span><span style="flex:1"></span><span class="kbd">esc</span></div>
+    <div id="actions"><span class="btn" id="bCopy">Copy <span class="kbd">⌘C</span></span><span class="btn" id="bDeep">Deep <span class="kbd">⌘D</span></span><span class="btn" id="bNext">Ask next <span class="kbd">⇥</span></span><span style="flex:1"></span><span class="btn" id="bUp">👍 <span class="kbd">⌘↑</span></span><span class="btn" id="bDown">👎 <span class="kbd">⌘↓</span></span><span class="h" style="margin-left:6px"><span class="kbd">esc</span>close</span></div>
     <div id="lat"></div></div>
   </div></div>
  </div>
  <div id="summary"><h3>Meeting ended · 2 questions to you</h3>
   <div class="row"><span>“What did we decide about the onboarding form?”</span><span style="color:var(--t3)">answered · 👍</span></div>
   <div class="row"><span>“When is the pilot read-out?”</span><span style="color:var(--t3)">answered</span></div>
-  <div class="row"><span>Your actions: send the pilot plan to Maya</span><span class="btn">Copy draft</span></div>
+  <div class="row"><span>Your actions: send the pilot plan to Maya</span><span class="btn" id="bDraft">Copy draft <span class="kbd">⌘C</span></span></div>
  </div>
 </div>
 <div id="ctl">
@@ -90,7 +97,11 @@ function spring(el, from, to, {response=.35, damping=.8, prop='transform', fmt=v
   el.animate(kf,{duration:T*1000,fill:'forwards'});
 }
 const sizes={pill:[180,44]}
-function pillWidth(w){ if(RM){$('pill').style.width=w+'px';return}  spring($('pill'), $('pill').getBoundingClientRect().width, w, {prop:'width', fmt:v=>v+'px', response:.38, damping:.82}) }
+function fitPill(){ const p=$('pill'); const cur=p.getBoundingClientRect().width; p.getAnimations().forEach(a=>a.cancel()); p.style.width='auto';
+  const nat=Math.ceil(p.scrollWidth)+2; p.style.width=cur+'px'; if(RM){ p.style.width=nat+'px'; return }
+  spring(p,cur,nat,{prop:'width',fmt:v=>v+'px',response:.38,damping:.82}); setTimeout(()=>{ p.getAnimations().forEach(a=>a.cancel()); p.style.width=nat+'px' },650) }
+function hints(list){ $('hints').innerHTML=list.map(([k,l])=>`<span class="h"><span class="kbd">${k}</span>${l}</span>`).join('') }
+function pillWidth(w){ fitPill(); return;  spring($('pill'), $('pill').getBoundingClientRect().width, w, {prop:'width', fmt:v=>v+'px', response:.38, damping:.82}) }
 function sheet(open){ const s=$('sheet');
   if(RM){ s.getAnimations().forEach(a=>a.cancel()); s.style.transition='opacity .18s'; s.style.height=open?'354px':'0px'; s.style.opacity=open?1:0; return }
   spring(s, open?0:354, open?354:0, {prop:'height', fmt:v=>Math.max(0,v)+'px', response:.42, damping:.78});
@@ -124,14 +135,17 @@ function sources(list,ms0){ const box=$('srcs'); box.querySelectorAll('.src').fo
 function run(s){
   clearT(); state=s;
   const ghost=$('ghost');
+  const H={idle:[['⌥Space','open']],listen:[['⌥Space','ask']],ghost:[['↩','take it'],['esc','dismiss']],asked:[],speak:[['⌥Space','expand']],end:[['↩','summary']]};
+  if(s!=='ghost') ghostOff(); hints(H[s]||[]); $('pmeta').style.display=(s==='end'||s==='idle')?'none':''; $('livedot').style.display=(s==='end'||s==='idle')?'none':'';
   if(s==='idle'){ $('ptext').textContent='Wingman'; $('livedot').style.opacity=0; $('pmeta').textContent=''; ghostOff(); if(sheetOpen) closeSheet(); pillWidth(210); cap('<b>Idle.</b> Folded wing. Nothing moves.'); summaryOff() }
   if(s==='listen'){ t0=performance.now(); $('ptext').textContent='Listening'; $('livedot').style.opacity=1; ghostOff(); if(sheetOpen) closeSheet(); pillWidth(260); summaryOff(); cap('<b>Listening.</b> Feathers breathe with the voices. Calm, peripheral.') }
   if(s==='ghost'){ bankT=9; $('ptext').textContent='Listening'; ghost.innerHTML='Question: <b>“what did we decide about the onboarding form?”</b>';
-    pillWidth(640); spring(ghost,0,420,{prop:'maxWidth',fmt:v=>v+'px',response:.4,damping:.85}); ghost.animate([{opacity:0},{opacity:1}],{duration:220,delay:80,fill:'forwards'});
+    ghost.style.maxWidth='460px'; ghost.getAnimations().forEach(a=>a.cancel()); ghost.style.opacity=0; fitPill();
+    ghost.animate([{opacity:0,transform:'translateX(-10px)'},{opacity:1,transform:'translateX(0)'}],{duration:RM?120:260,delay:RM?0:90,fill:'forwards',easing:'cubic-bezier(.2,.9,.25,1)'});
     cap('<b>Medium signal</b> (no name, 1:1). The wing banks, the question slides out of it. Nothing opens. Press ⌥Space to take it.') }
   if(s==='asked'){ bankT=14; ghostOff(); $('ptext').textContent='You were asked'; $('ptext').style.color='var(--live)';
     after(RM?0:120,()=>{ pillWidth(760); openSheet() });
-    $('q').textContent='“Tolga, when is the pilot read-out planned?”';
+    $('q').textContent='“Tolga, when is the pilot read-out planned?”'; hints([['esc','close']]);
     sources([['Meeting · 14 Dec','Pilot planning'],['Jira · PIL-42','Read-out date'],['Slack · #pilot','Timeline post']],360);
     $('atext').innerHTML='<span style="color:var(--t4)">…</span>'; $('lat').textContent='sources 0.8 s';
     const end=stream('The read-out is planned for the end of March. We use the onboarding play, and the second read-out follows in June.',$('atext'),1300);
@@ -139,6 +153,7 @@ function run(s){
     after(end+150,()=>{ $('actions').animate([{opacity:0,transform:'translateY(6px)'},{opacity:1,transform:'translateY(0)'}],{duration:220,fill:'forwards'});
       $('fu').innerHTML='Likely next: <b>“Which accounts are in the holdout?”</b>'; $('fu').animate([{opacity:0},{opacity:1}],{duration:300,fill:'forwards'}) });
     cap('<b>Strong signal.</b> The wing unfolds into the panel. Sources land first (0.8 s), then the words flow (1.3 s), then actions and the likely follow-up.') }
+  if(s==='asked'){ requestAnimationFrame(fitPill) }
   if(s==='speak'){ $('ptext').style.color=''; $('ptext').textContent='“end of March · onboarding play”'; if(sheetOpen) closeSheet(); pillWidth(420); cap('<b>You start talking.</b> The wing folds the answer back into the pill — one glanceable line.') }
   if(s==='end'){ $('livedot').style.opacity=0; $('ptext').style.color=''; $('ptext').textContent='Landed · 42 min'; if(sheetOpen) closeSheet(); ghostOff(); pillWidth(250);
     const sm=$('summary'); if(RM) sm.style.bottom='140px'; else spring(sm,-460,140,{prop:'bottom',fmt:v=>v+'px',response:.5,damping:.8}); cap('<b>Meeting ends.</b> The wing lands; the summary rises: questions you got, answers, your actions as drafts.') }
@@ -146,8 +161,23 @@ function run(s){
 let sheetOpen=false;
 function openSheet(){ sheetOpen=true; sheet(true) }
 function closeSheet(){ sheetOpen=false; sheet(false); $('actions').style.opacity=0 }
-function ghostOff(){ const g=$('ghost'); if(g.style.maxWidth!=='0px'){ g.animate([{opacity:1},{opacity:0}],{duration:120,fill:'forwards'}); spring(g,420,0,{prop:'maxWidth',fmt:v=>Math.max(0,v)+'px'}) } }
+function ghostOff(){ const g=$('ghost'); if(g.style.maxWidth!=='0px'){ g.getAnimations().forEach(a=>a.cancel()); g.style.opacity=0; g.style.maxWidth='0px' } }
 function summaryOff(){ const sm=$('summary'); if(parseFloat(getComputedStyle(sm).bottom)>-400) spring(sm,140,-460,{prop:'bottom',fmt:v=>v+'px',response:.4,damping:.9}) }
+function flash(id,msg){ const b=$(id); if(b){ b.classList.add('flash'); setTimeout(()=>b.classList.remove('flash'),180) } if(msg) cap(msg) }
+document.addEventListener('keydown',e=>{
+  const k=e.key, cmd=e.metaKey||e.ctrlKey;
+  if(e.altKey && e.code==='Space'){ e.preventDefault(); if(state==='speak'){ run('asked') } else if(state==='idle'||state==='listen'){ run('asked') } return }
+  if(k==='Escape'){ if(state==='ghost') run('listen'); else if(state==='asked') run('listen'); return }
+  if(k==='Enter'){ if(state==='ghost') run('asked'); else if(state==='end') flash('bDraft','<b>↩</b> opens the full summary.'); return }
+  if(state==='asked'){
+    if(cmd&&k.toLowerCase()==='c'){ e.preventDefault(); flash('bCopy','<b>⌘C</b> copied the answer.') }
+    if(cmd&&k.toLowerCase()==='d'){ e.preventDefault(); flash('bDeep','<b>⌘D</b> switches to Deep (sources reused, ~0.5 s).') }
+    if(k==='Tab'){ e.preventDefault(); flash('bNext','<b>⇥</b> asks the likely next question.') }
+    if(cmd&&k==='ArrowUp'){ e.preventDefault(); flash('bUp','<b>👍</b> saved to your eval set.') }
+    if(cmd&&k==='ArrowDown'){ e.preventDefault(); flash('bDown','<b>👎</b> saved to your eval set.') }
+  }
+  if(state==='end'&&cmd&&k.toLowerCase()==='c'){ e.preventDefault(); flash('bDraft','<b>⌘C</b> copied the draft.') }
+});
 function scenario(){ const seq=[['idle',0],['listen',1200],['ghost',4200],['listen',7600],['asked',9400],['speak',15500],['listen',18500],['end',21500]];
   seq.forEach(([s,t])=>setTimeout(()=>run(s),t)) }
 $('ghost').style.maxWidth='0px'; run('idle');
