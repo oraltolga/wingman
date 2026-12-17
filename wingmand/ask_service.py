@@ -472,6 +472,32 @@ def current_meeting(prof):
         v = {"error": str(ex)[:120]}
     _now_cache.update(t=time.time(), v=v); return v
 
+_today_cache = {"t": 0, "v": None}
+def today_meetings(prof):
+    """Rest of today's timed meetings (local day) + whether a brief is ready. For the desktop widget. Cached 120 s."""
+    if time.time() - _today_cache["t"] < 120: return _today_cache["v"]
+    lead = int(prof.p.get("brief_lead_min", 10)); min_people = int(prof.p.get("brief_min_people", 2)); out = []
+    try:
+        tok = google_token(prof); now = datetime.now(timezone.utc)
+        end = datetime.now().astimezone().replace(hour=23, minute=59, second=59, microsecond=0)
+        ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
+                       params={"timeMin": (now - timedelta(hours=1)).isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
+        for e in ev.get("items", []):
+            st, en = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
+            if not st or not en or datetime.fromisoformat(en) < now: continue
+            att = [a for a in e.get("attendees", []) if not a.get("resource")]
+            p = os.path.join(prof.store, "briefs", e.get("id", "") + ".json"); b = {}
+            if os.path.exists(p):
+                try: b = json.load(open(p))
+                except Exception: b = {}
+            out.append({"id": e.get("id"), "title": e.get("summary", ""), "start": st, "end": en, "attendees": len(att) or 1,
+                        "brief_ready": bool(b) and not b.get("error"), "purpose": b.get("purpose") if not b.get("error") else None,
+                        "brief_at": (datetime.fromisoformat(st) - timedelta(minutes=lead)).isoformat() if len(att) >= min_people else None})
+        v = {"meetings": out, "lead_min": lead}
+    except Exception as ex:
+        v = {"meetings": [], "error": str(ex)[:120]}
+    _today_cache.update(t=time.time(), v=v); return v
+
 NEXTQ = """You predict the single most likely FOLLOW-UP question someone in the meeting will ask {user} next, given the question and {user}'s answer.
 Return only the question, max 12 words, no quotes."""
 _next_cache = {}
@@ -639,8 +665,8 @@ def serve(prof, port, refresh_minutes):
     threading.Thread(target=loop, daemon=True).start()
     def brief_loop():
         done = set(); batch_day = None
-        lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
         while True:
+            lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
             try:
                 tok = google_token(prof); now_local = datetime.now()
                 # morning batch: all of today's meetings with 2+ people
@@ -649,7 +675,7 @@ def serve(prof, port, refresh_minutes):
                     ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
                                    params={"timeMin": datetime.now(timezone.utc).isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
                     for e in ev.get("items", []):
-                        if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= 2: build_brief(ix, e["id"])
+                        if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
                 # refresh shortly before each meeting
                 ev = find_event(prof, tok, None, within_min=lead + 1)
                 if ev and ev.get("id") not in done:
@@ -668,9 +694,16 @@ def serve(prof, port, refresh_minutes):
                 else: b = latest_brief(prof)
                 out = json.dumps(b or {}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/settings":
+                keys = ("brief_lead_min", "brief_morning_batch", "glossary", "brief_min_people")
+                out = json.dumps({k: prof.p.get(k) for k in keys}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path.startswith("/usage"):
                 qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
                 out = json.dumps(usage_summary(prof, qs.get("since"), qs.get("until"))).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/today":
+                out = json.dumps(today_meetings(prof) if prof.p.get("calendar") else {"meetings": []}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/now":
                 out = json.dumps(current_meeting(prof) or {}).encode()
@@ -683,6 +716,15 @@ def serve(prof, port, refresh_minutes):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
                 g = body.get("meeting_id", ""); n = ix.forget(g) if re.fullmatch(r"[A-Za-z0-9_\-]+", g or "") else 0
                 out = json.dumps({"meeting_id": g, "deleted_items": n}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/settings":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                allowed = {"brief_lead_min": int, "brief_morning_batch": str, "glossary": dict, "brief_min_people": int}
+                for k, t in allowed.items():
+                    if k in body and (body[k] is None or isinstance(body[k], t)): prof.p[k] = body[k]
+                pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
+                json.dump(prof.p, open(tmp, "w"), indent=1); os.replace(tmp, pf)
+                out = json.dumps({"ok": True}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/recap":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
@@ -714,7 +756,7 @@ def serve(prof, port, refresh_minutes):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--profile", required=True); ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--refresh-minutes", type=int, default=60); ap.add_argument("--refresh-once", action="store_true")
-    a = ap.parse_args(); prof = Profile(a.profile)
+    a = ap.parse_args(); prof = Profile(a.profile); PROFILE_PATH = a.profile
     if a.refresh_once:
         ix = Index(prof); ix.refresh(); print(json.dumps({"items": len(ix.items), **ix.status}, default=str)); sys.exit(0)
     serve(prof, a.port, a.refresh_minutes)

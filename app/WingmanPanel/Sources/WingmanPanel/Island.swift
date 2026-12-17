@@ -45,7 +45,8 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var log: [(String, String)] = []
   @Published var brief: Brief?; @Published var showBrief = false
   @Published var recap: Recap?; @Published var recapping = false
-  @Published var started = ""   // a calendar meeting has started and we are not listening
+  @Published var started = ""
+  @Published var showSettings = false   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   func spring(_ r: Double = 0.38, _ d: Double = 0.82) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: r, dampingFraction: d) }
   func doBank(_ deg: Double) {
@@ -83,6 +84,7 @@ struct IslandView: View {
   @ObservedObject var m: Model; @ObservedObject var live: Live
   var onNext: () -> Void = {}; var onFeedback: (Bool) -> Void = { _ in }
   var onSay: (BriefQ) -> Void = { _ in }; var onCopyText: (String) -> Void = { _ in }
+  var settings: SettingsModel = SettingsModel()
   @FocusState var focused: Bool
   @State var vote: Int = 0
   var sheetOpen: Bool { live.phase == .asked || (live.phase == .idle && !m.question.isEmpty) || m.manual }
@@ -99,7 +101,8 @@ struct IslandView: View {
   var body: some View {
     VStack(spacing: 8) {
       pill
-      if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
+      if live.showSettings { SettingsView(s: settings).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      else if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.97, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)), removal: .opacity)) }
       else if sheetOpen { sheet.transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.96, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)),
@@ -109,6 +112,7 @@ struct IslandView: View {
     }
     .frame(width: 880, height: 700, alignment: .top)
     .animation(live.spring(0.42, 0.8), value: live.showBrief)
+    .animation(live.spring(0.42, 0.8), value: live.showSettings)
     .animation(live.spring(0.42, 0.8), value: sheetOpen)
     .animation(live.spring(), value: live.phase)
   }

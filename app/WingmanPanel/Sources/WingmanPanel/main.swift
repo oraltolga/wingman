@@ -57,7 +57,7 @@ struct Head: Decodable { let sources: [Source] }
 final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
-  let m = Model(); let live = Live(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
+  let m = Model(); let live = Live(); let settings = SettingsModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
   let listener = Listener()
@@ -87,7 +87,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
     p.hidesOnDeactivate = false
     p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
-      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }))
+      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings))
     panel = p
     m.onDone = { [weak self] in self?.afterAnswer() }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
@@ -107,6 +107,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
+    case kVK_Escape where live.showSettings: withAnimation(live.spring()) { live.showSettings = false }; rebuildListenMode(); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .landed: set(.idle); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .pre && !live.started.isEmpty: live.started = ""; set(.idle); hideIfIdle(); return nil
     case kVK_Escape: if live.showBrief { withAnimation(live.spring()) { live.showBrief = false }; dismissedBrief = live.brief?.event_id; if live.phase == .pre { set(.idle); hideIfIdle() }; return nil }; close(); return nil
@@ -176,7 +177,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       guard let d, let b = try? JSONDecoder().decode(Brief.self, from: d), b.event_id != nil, b.error == nil else { return }
       DispatchQueue.main.async {
         self.live.brief = b
-        if self.live.phase == .idle && !self.m.manual && self.briefIsCurrent && b.event_id != self.dismissedBrief,
+        if (UserDefaults.standard.object(forKey: "showBriefPill") as? Bool ?? true) && self.live.phase == .idle && !self.m.manual && self.briefIsCurrent && b.event_id != self.dismissedBrief,
            let s = b.startDate?.timeIntervalSinceNow, s > 0 { self.set(.pre); self.surface(key: false) }   // the pill only, never steals focus
       }
     }.resume()
@@ -277,6 +278,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     case "ghost": live.ghost = "what did we decide about the onboarding form?"; set(.ghost); surface(key: false)
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
+    case "settings": menuSettings()
     case "landed":
       live.log = [("Tolga, what did you and Lena agree on for the SDR fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
       var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/recap")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -314,6 +316,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     let lm = NSMenuItem(title: "When a meeting starts", action: nil, keyEquivalent: ""); lm.submenu = listenModeMenu; rebuildListenMode(); menu.addItem(lm)
     menu.addItem(.separator()); menu.addItem(healthItem)
+    let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
+    menu.addItem(.separator()); menu.addItem(st)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)
     statusItem.menu = menu
@@ -329,6 +333,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
   @objc func menuOpen() { hotkey() }
   @objc func menuQuit() { NSApp.terminate(nil) }
+  @objc func menuSettings() { m.manual = false; live.showBrief = false; withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
   func refreshHealth() {
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/health")!) { data, _, _ in
       var title = "Ask service: not reachable"
