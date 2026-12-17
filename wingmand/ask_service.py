@@ -714,6 +714,22 @@ def file_text(path, max_chars=40000):
         for i, s in enumerate(prs.slides, 1):
             out.append(f"## Slide {i}"); out += [sh.text_frame.text for sh in s.shapes if sh.has_text_frame]
         return "\\n".join(out)[:max_chars]
+    if p.endswith((".html", ".htm")):
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(open(path, errors="ignore").read(), "html.parser")
+        for t in soup(["script", "style", "noscript", "svg", "template"]): t.decompose()
+        out = []
+        if soup.title and soup.title.string: out.append("# " + soup.title.string.strip())
+        for el in soup.find_all(["h1", "h2", "h3", "h4", "p", "li", "tr", "blockquote", "pre", "td", "th", "div", "span"]):
+            if el.name in ("td", "th", "div", "span") and el.find_parent(["tr", "p", "li"]): continue
+            if el.name in ("div", "span") and el.find(["h1", "h2", "h3", "p", "li", "tr", "div", "table"]): continue
+            if el.name == "tr": txt = " | ".join(c.get_text(" ", strip=True) for c in el.find_all(["td", "th"]))
+            else: txt = el.get_text(" ", strip=True)
+            if not txt: continue
+            if el.name in ("h1", "h2", "h3", "h4"): txt = "#" * int(el.name[1]) + " " + txt
+            elif el.name == "li": txt = "- " + txt
+            if not out or out[-1] != txt: out.append(txt)
+        return "\n".join(out)[:max_chars]
     return open(path, errors="ignore").read()[:max_chars]
 
 def ctx_dir(prof, event_id):
