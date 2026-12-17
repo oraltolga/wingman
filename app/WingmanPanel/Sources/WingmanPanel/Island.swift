@@ -46,7 +46,8 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var brief: Brief?; @Published var showBrief = false
   @Published var recap: Recap?; @Published var recapping = false
   @Published var started = ""
-  @Published var showSettings = false   // a calendar meeting has started and we are not listening
+  @Published var showSettings = false
+  @Published var profile = ""   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   func spring(_ r: Double = 0.38, _ d: Double = 0.82) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: r, dampingFraction: d) }
   func doBank(_ deg: Double) {
@@ -146,6 +147,10 @@ struct IslandView: View {
         TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(C3))
           .textFieldStyle(.plain).foregroundColor(C1).font(.system(size: 13)).focused($focused).frame(width: 420)
           .onSubmit { m.asked = false; m.ask() }
+      }
+      if !live.profile.isEmpty && live.phase != .idle {
+        Text(live.profile.uppercased()).font(.system(size: 9.5, weight: .semibold)).kerning(1.2).foregroundColor(C3)
+          .padding(.horizontal, 6).padding(.vertical, 2).overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.10)))
       }
       hints.fixedSize()
     }

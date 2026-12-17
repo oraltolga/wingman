@@ -450,23 +450,52 @@ def answer(ix, q, depth="brief", live=False):
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
+
+# ---------- calendar layer: Google API (oauth file) or secret iCal URLs ----------
+_ics_cache = {"t": 0, "cals": []}
+def calendar_events(prof, tmin, tmax):
+    """Events between tmin and tmax (aware datetimes) in a Google-like shape: id, summary, start/end dateTime, attendees, description."""
+    cfg = prof.p.get("calendar") or {}
+    if cfg.get("google_oauth_file"):
+        tok = google_token(prof)
+        ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
+                       params={"timeMin": tmin.isoformat(), "timeMax": tmax.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
+        return [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime")]
+    if cfg.get("ical_file"):
+        import icalendar, recurring_ical_events
+        if time.time() - _ics_cache["t"] > 300:
+            urls = [l.strip() for l in open(os.path.expanduser(cfg["ical_file"])) if l.strip() and not l.startswith("#")]
+            _ics_cache.update(t=time.time(), cals=[icalendar.Calendar.from_ical(httpx.get(u, timeout=30, follow_redirects=True).content) for u in urls])
+        out = []
+        for cal in _ics_cache["cals"]:
+            for e in recurring_ical_events.of(cal).between(tmin, tmax):
+                st, en = e.get("DTSTART").dt, (e.get("DTEND") or e.get("DTSTART")).dt
+                if not isinstance(st, datetime): continue            # skip all-day events
+                st = st if st.tzinfo else st.astimezone(); en = en if en.tzinfo else en.astimezone()
+                att = e.get("ATTENDEE"); att = att if isinstance(att, list) else ([att] if att else [])
+                attendees = [{"email": str(a).replace("mailto:", ""), "displayName": a.params.get("CN", "") if hasattr(a, "params") else ""} for a in att]
+                desc = str(e.get("DESCRIPTION") or ""); loc = str(e.get("LOCATION") or "")
+                out.append({"id": f'{e.get("UID")}_{st.strftime("%Y%m%dT%H%M%S")}', "summary": str(e.get("SUMMARY") or ""),
+                            "start": {"dateTime": st.isoformat()}, "end": {"dateTime": en.isoformat()},
+                            "attendees": attendees, "description": desc + " " + loc,
+                            "hangoutLink": "https://meet.google.com" if "meet.google.com" in desc + loc else None})
+        return sorted(out, key=lambda x: x["start"]["dateTime"])
+    return []
+
 # ---------- meeting context + next question ----------
 _now_cache = {"t": 0, "v": None}
 def current_meeting(prof):
-    """Current calendar event (title, attendee count) via a Google OAuth file named in the profile. Cached 60 s."""
+    """Current calendar event (title, attendee count). Cached 60 s."""
     if time.time() - _now_cache["t"] < 60: return _now_cache["v"]
-    cfg = prof.p.get("calendar") or {}; v = None
+    v = None
     try:
-        c = json.load(open(os.path.expanduser(cfg["google_oauth_file"])))
-        tok = httpx.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"], "refresh_token": c["refresh_token"], "grant_type": "refresh_token"}, timeout=20).json()["access_token"]
         now = datetime.now(timezone.utc)
-        ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok},
-                       params={"timeMin": (now - timedelta(hours=3)).isoformat(), "timeMax": (now + timedelta(minutes=5)).isoformat(), "singleEvents": "true", "orderBy": "startTime"}, timeout=20).json()
-        live = [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime") and e.get("end", {}).get("dateTime")
-                and datetime.fromisoformat(e["start"]["dateTime"]) <= now + timedelta(minutes=5) and datetime.fromisoformat(e["end"]["dateTime"]) >= now]
+        live = [e for e in calendar_events(prof, now - timedelta(hours=3), now + timedelta(minutes=5))
+                if datetime.fromisoformat(e["start"]["dateTime"]) <= now + timedelta(minutes=5) and datetime.fromisoformat(e["end"]["dateTime"]) >= now]
         if live:
             e = live[-1]; att = [a for a in e.get("attendees", []) if not a.get("resource")]
             v = {"title": e.get("summary", ""), "attendees": len(att) or 1, "start": e["start"]["dateTime"], "end": e["end"]["dateTime"], "id": e.get("id"),
+                 "profile": prof.p.get("name", ""),
                  "online": bool(e.get("hangoutLink") or e.get("conferenceData") or re.search(r"zoom\.us|teams\.microsoft|meet\.google", e.get("description") or "", re.I))}
     except Exception as ex:
         v = {"error": str(ex)[:120]}
@@ -478,11 +507,9 @@ def today_meetings(prof):
     if time.time() - _today_cache["t"] < 120: return _today_cache["v"]
     lead = int(prof.p.get("brief_lead_min", 10)); min_people = int(prof.p.get("brief_min_people", 2)); out = []
     try:
-        tok = google_token(prof); now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)
         end = datetime.now().astimezone().replace(hour=23, minute=59, second=59, microsecond=0)
-        ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
-                       params={"timeMin": (now - timedelta(hours=1)).isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
-        for e in ev.get("items", []):
+        for e in calendar_events(prof, now - timedelta(hours=1), end):
             st, en = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
             if not st or not en or datetime.fromisoformat(en) < now: continue
             att = [a for a in e.get("attendees", []) if not a.get("resource")]
@@ -541,13 +568,13 @@ def gdoc_text(tok, doc_id, max_chars=12000):
     return d.get("title", ""), "\n".join(out)[:max_chars], comments
 
 def find_event(prof, tok, event_id=None, within_min=15):
-    H = {"Authorization": "Bearer " + tok}
-    if event_id:
-        return httpx.get(f"https://www.googleapis.com/calendar/v3/calendars/primary/events/{event_id}", headers=H, timeout=20).json()
     now = datetime.now(timezone.utc)
-    ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers=H, timeout=20,
-                   params={"timeMin": now.isoformat(), "timeMax": (now + timedelta(minutes=within_min)).isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
-    items = [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= 2]
+    if event_id and (prof.p.get("calendar") or {}).get("google_oauth_file"):
+        return httpx.get(f"https://www.googleapis.com/calendar/v3/calendars/primary/events/{event_id}", headers={"Authorization": "Bearer " + tok}, timeout=20).json()
+    if event_id:
+        return next((e for e in calendar_events(prof, now - timedelta(days=30), now + timedelta(days=30)) if e["id"] == event_id), None)
+    items = [e for e in calendar_events(prof, now, now + timedelta(minutes=within_min)) if datetime.fromisoformat(e["start"]["dateTime"]) >= now - timedelta(minutes=1)
+             and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2))]
     return items[0] if items else None
 
 BRIEF = """You prepare {user} for a meeting that starts soon. {user}'s role: {role}
@@ -580,7 +607,8 @@ def llm_struct(prof, model, system, user, schema, name="result", max_tokens=1200
     return {}
 
 def build_brief(ix, event_id=None):
-    prof = ix.prof; tok = google_token(prof)
+    prof = ix.prof; has_google = bool((prof.p.get("calendar") or {}).get("google_oauth_file"))
+    tok = google_token(prof) if has_google else None
     ev = find_event(prof, tok, event_id)
     if not ev or "id" not in ev: return None
     title = ev.get("summary", ""); att = [a.get("displayName") or a.get("email", "").split("@")[0] for a in ev.get("attendees", []) if not a.get("resource")]
@@ -595,7 +623,7 @@ def build_brief(ix, event_id=None):
     blob += " " + " ".join(x["text"] for x in slack_hits)
     doc_ids = list(dict.fromkeys(re.findall(r"docs\.google\.com/(?:document|presentation|spreadsheets)/d/([A-Za-z0-9_-]{20,})", blob)))
     parts = []
-    for did in doc_ids[:3]:
+    for did in (doc_ids[:3] if tok else []):
         try:
             t, txt, com = gdoc_text(tok, did); parts.append(f"## DOC: {t}\n{txt}\n## OPEN COMMENTS\n" + "\n".join(com))
         except Exception as e: parts.append(f"## DOC {did}: not readable ({type(e).__name__})")
@@ -668,13 +696,11 @@ def serve(prof, port, refresh_minutes):
         while True:
             lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
             try:
-                tok = google_token(prof); now_local = datetime.now()
+                tok = google_token(prof) if (prof.p.get("calendar") or {}).get("google_oauth_file") else None; now_local = datetime.now()
                 # morning batch: all of today's meetings with 2+ people
                 if batch_at and now_local.strftime("%H:%M") >= batch_at and batch_day != now_local.date():
-                    batch_day = now_local.date(); end = datetime.now(timezone.utc).replace(hour=23, minute=59)
-                    ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
-                                   params={"timeMin": datetime.now(timezone.utc).isoformat(), "timeMax": end.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
-                    for e in ev.get("items", []):
+                    batch_day = now_local.date(); end = datetime.now().astimezone().replace(hour=23, minute=59)
+                    for e in calendar_events(prof, datetime.now(timezone.utc), end):
                         if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
                 # refresh shortly before each meeting
                 ev = find_event(prof, tok, None, within_min=lead + 1)

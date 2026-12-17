@@ -7,12 +7,13 @@ import FluidAudio
 // (Core Audio process tap, independent of the output device). Both -> VAD -> Parakeet -> fixes -> JSONL.
 // No audio is stored.
 
+struct ProfileRef: Decodable { var name: String; var port: Int; var store: String; var vocabulary_file: String? }
 struct ListenConfig: Decodable {
-  var store: String; var vocabulary_file: String?; var user_name: String?
+  var store: String; var vocabulary_file: String?; var user_name: String?; var profiles: [ProfileRef]?
   static func load() -> ListenConfig {
     let p = ("~/.config/wingman/listen.json" as NSString).expandingTildeInPath
     if let d = FileManager.default.contents(atPath: p), let c = try? JSONDecoder().decode(ListenConfig.self, from: d) { return c }
-    return ListenConfig(store: "~/Library/Application Support/Wingman/default", vocabulary_file: nil, user_name: nil)
+    return ListenConfig(store: "~/Library/Application Support/Wingman/default", vocabulary_file: nil, user_name: nil, profiles: nil)
   }
 }
 struct VocabFile: Decodable { struct Fix: Decodable { let from: String; let to: String }; let vocab: [String]; let fixes: [Fix] }
@@ -35,9 +36,10 @@ final class Converter16k {
 actor Transcriber {
   var asr: AsrManager?; var vad: VadManager?; var fixes: [VocabFile.Fix] = []
   func load(vocabFile: String?) async throws {
-    vad = try await VadManager(config: VadConfig(defaultThreshold: 0.6))
-    let models = try await AsrModels.downloadAndLoad(version: .ultra)
-    let a = AsrManager(config: .default); try await a.loadModels(models); asr = a
+    if vad == nil { vad = try await VadManager(config: VadConfig(defaultThreshold: 0.6)) }
+    if asr == nil { let models = try await AsrModels.downloadAndLoad(version: .ultra); let a = AsrManager(config: .default); try await a.loadModels(models); asr = a }
+    guard let a = asr else { return }
+    fixes = []; await a.setCustomVocabulary([])
     if let vf = vocabFile, let d = FileManager.default.contents(atPath: (vf as NSString).expandingTildeInPath),
        let v = try? JSONDecoder().decode(VocabFile.self, from: d) {
       fixes = v.fixes; await a.setCustomVocabulary(v.vocab.map { CustomVocabularyTerm(text: $0) })
@@ -164,9 +166,11 @@ final class SystemTap {
   }
   private var cfgObserver: NSObjectProtocol?
 
+  var profile: ProfileRef?
   func start() async {
     guard !running else { return }
-    let cfg = ListenConfig.load()
+    var cfg = ListenConfig.load()
+    if let p = profile { cfg.store = p.store; cfg.vocabulary_file = p.vocabulary_file }
     let dir = (cfg.store as NSString).expandingTildeInPath + "/live"
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HHmmss"

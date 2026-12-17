@@ -7,7 +7,7 @@ import AppKit
   @Published var listenMode = UserDefaults.standard.string(forKey: "listenMode") ?? "ask"
   @Published var showPill = UserDefaults.standard.object(forKey: "showBriefPill") as? Bool ?? true
   @Published var saved = ""
-  let port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
+  var port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
   func load() {
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(port)/settings")!) { d, _, _ in
       guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }

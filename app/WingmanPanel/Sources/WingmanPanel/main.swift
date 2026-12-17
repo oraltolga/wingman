@@ -11,7 +11,7 @@ struct Head: Decodable { let sources: [Source] }
   @Published var status = ""; @Published var busy = false; @Published var depth = "brief"
   @Published var asked = false; @Published var manual = false
   var live = false; var task: Task<Void, Never>?; var onDone: (() -> Void)?
-  let port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
+  var port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
   func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(answer, forType: .string); status = "copied" }
   func show(_ q: String, _ a: String, _ s: [Source]) { task?.cancel(); question = q; answer = a; busy = false; withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { sources = Array(s.prefix(6)) }; status = "prefetched · instant" }
   func ask() {
@@ -148,10 +148,38 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   }
 
   // ----- live -----
+  // ----- profile router: the profile whose calendar has the current meeting wins; menu can pin one -----
+  let profiles: [ProfileRef] = ListenConfig.load().profiles ?? []
+  var profileChoice: String { get { UserDefaults.standard.string(forKey: "profile") ?? "auto" } set { UserDefaults.standard.set(newValue, forKey: "profile") } }
+  func activate(_ name: String) {
+    guard let p = profiles.first(where: { $0.name == name }), !listener.running else { return }
+    if live.profile != p.name { live.profile = p.name; m.port = String(p.port); listener.profile = p; settings.port = String(p.port); live.brief = nil; refreshBrief() }
+  }
+  func routeProfile(completion: @escaping () -> Void = {}) {
+    if profileChoice != "auto" { activate(profileChoice); completion(); return }
+    guard profiles.count > 1 else { if let p = profiles.first { activate(p.name) }; completion(); return }
+    let g = DispatchGroup(); var hits: [(String, Date)] = []
+    for p in profiles {
+      g.enter()
+      URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(p.port)/now")!) { d, _, _ in
+        if let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let s = (j["start"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }) { DispatchQueue.main.async { hits.append((p.name, s)) } }
+        g.leave()
+      }.resume()
+    }
+    g.notify(queue: .main) {
+      if let best = hits.max(by: { $0.1 < $1.1 }) { self.activate(best.0) }     // the most recently started meeting
+      else if self.live.profile.isEmpty, let p = self.profiles.first { self.activate(p.name) }
+      completion()
+    }
+  }
+
   // auto-listen: "ask" (default) shows a "Started · ⌥Space listen" pill; "always" starts on its own; "never" does nothing
   var listenMode: String { UserDefaults.standard.string(forKey: "listenMode") ?? "ask" }
   var promptedFor: Set<String> = []
   func refreshMeeting() {
+    routeProfile { self.refreshMeetingActive() }
+  }
+  func refreshMeetingActive() {
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/now")!) { d, _, _ in
       let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
       DispatchQueue.main.async {
@@ -267,6 +295,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       }.resume()
     } else {
       listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date(); live.showBrief = false
+      if let p = profiles.first(where: { $0.name == live.profile }) { listener.profile = p }
       set(.listening); surface(key: false)
       Task { await listener.start() }
     }
@@ -290,7 +319,14 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   }
 
   // ----- menu -----
-  let screenMenu = NSMenu(); let listenModeMenu = NSMenu()
+  let screenMenu = NSMenu(); let listenModeMenu = NSMenu(); let profileMenu = NSMenu()
+  func rebuildProfileMenu() {
+    profileMenu.removeAllItems()
+    for (k, t) in [("auto", "Auto (from the calendar)")] + profiles.map({ ($0.name, $0.name.capitalized) }) {
+      let it = NSMenuItem(title: t, action: #selector(pickProfile(_:)), keyEquivalent: ""); it.target = self; it.representedObject = k
+      it.state = k == profileChoice ? .on : .off; profileMenu.addItem(it) }
+  }
+  @objc func pickProfile(_ s: NSMenuItem) { profileChoice = (s.representedObject as? String) ?? "auto"; rebuildProfileMenu(); routeProfile() }
   func rebuildListenMode() {
     listenModeMenu.removeAllItems()
     for (k, t) in [("ask", "Ask me (pill)"), ("always", "Start listening"), ("never", "Do nothing")] {
@@ -315,6 +351,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     listener.onSpeechStart = { [weak self] sp in DispatchQueue.main.async { self?.onSpeechStart(sp) } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     let lm = NSMenuItem(title: "When a meeting starts", action: nil, keyEquivalent: ""); lm.submenu = listenModeMenu; rebuildListenMode(); menu.addItem(lm)
+    if profiles.count > 1 { let pm = NSMenuItem(title: "Profile", action: nil, keyEquivalent: ""); pm.submenu = profileMenu; rebuildProfileMenu(); menu.addItem(pm) }
     menu.addItem(.separator()); menu.addItem(healthItem)
     let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
     menu.addItem(.separator()); menu.addItem(st)
