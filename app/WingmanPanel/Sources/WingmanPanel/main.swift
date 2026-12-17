@@ -71,7 +71,7 @@ struct IslandView: View {
         TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
           .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
           .onSubmit { m.ask() }
-        Text("⌃⌥Space").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
+        Text("⌃⌥→ next screen · esc").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
       }
       .padding(.horizontal, 14).frame(width: 740, height: 38)
       .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 19))
@@ -137,7 +137,10 @@ struct IslandView: View {
     }
     let menu = NSMenu()
     let open = NSMenuItem(title: "Open Wingman  (\(hotkeyLabel))", action: #selector(menuOpen), keyEquivalent: ""); open.target = self
-    menu.addItem(open); menu.addItem(.separator()); menu.addItem(healthItem)
+    menu.addItem(open)
+    let scr = NSMenuItem(title: "Show on", action: nil, keyEquivalent: ""); scr.submenu = screenMenu; rebuildScreenMenu(); menu.addItem(scr)
+    NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { self.rebuildScreenMenu() } }
+    menu.addItem(.separator()); menu.addItem(healthItem)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)
     statusItem.menu = menu
@@ -163,10 +166,11 @@ struct IslandView: View {
     p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none; p.hidesOnDeactivate = false
     p.contentView = NSHostingView(rootView: IslandView(m: m))
-    if let s = NSScreen.main { let f = s.visibleFrame; p.setFrameOrigin(NSPoint(x: f.midX - 380, y: f.maxY - 390)) }
     panel = p
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-      if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }; return e }
+      if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }
+      if e.keyCode == UInt16(kVK_RightArrow) && e.modifierFlags.contains([.control, .option]) { self?.nextScreen(); return nil }
+      return e }
     registerHotKey()
     setupStatusItem()
     let args = CommandLine.arguments
@@ -181,8 +185,35 @@ struct IslandView: View {
       }
     }
   }
+  // Screen choice: "mouse" (default) = the screen under the cursor, or a pinned screen by name.
+  var screenChoice: String { get { UserDefaults.standard.string(forKey: "screen") ?? "mouse" } set { UserDefaults.standard.set(newValue, forKey: "screen") } }
+  func targetScreen() -> NSScreen {
+    if screenChoice != "mouse", let s = NSScreen.screens.first(where: { $0.localizedName == screenChoice }) { return s }
+    let p = NSEvent.mouseLocation
+    return NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
+  }
+  func place() {
+    let f = targetScreen().visibleFrame
+    panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - panel.frame.height - 10))
+  }
+  let screenMenu = NSMenu()
+  func rebuildScreenMenu() {
+    screenMenu.removeAllItems()
+    let opts = [("mouse", "Follow mouse")] + NSScreen.screens.map { ($0.localizedName, $0.localizedName) }
+    for (key, title) in opts {
+      let it = NSMenuItem(title: title, action: #selector(pickScreen(_:)), keyEquivalent: ""); it.target = self
+      it.representedObject = key; it.state = (key == screenChoice) ? .on : .off; screenMenu.addItem(it)
+    }
+  }
+  @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
+  @objc func nextScreen() {
+    let ss = NSScreen.screens; guard ss.count > 1 else { return }
+    let cur = ss.firstIndex(where: { NSMouseInRect(NSPoint(x: panel.frame.midX, y: panel.frame.midY), $0.frame, false) }) ?? 0
+    let f = ss[(cur + 1) % ss.count].visibleFrame
+    panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - panel.frame.height - 10))
+  }
   func show() {
-    panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+    place(); panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
   }
   func hide() {

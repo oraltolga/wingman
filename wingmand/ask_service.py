@@ -256,6 +256,16 @@ def retrieve(ix, q):
                 and all(p in blob for p in ppl) and all(t in blob for t in ids))
     mask = np.array([ok(x) for x in items])
     intent = pq.get("intent")
+    if pq.get("after") and not pq.get("before"): pq["before"] = today.isoformat()
+    if intent == "list":
+        noise = STOP | {"mr", "mrs", "merge", "merged", "request", "requests", "ticket", "tickets", "jira", "slack", "gitlab", "meeting", "meetings", "items"}
+        topic = [t for t in TOK.findall(sq.lower() + " " + q.lower()) if t not in noise and len(t) > 2]
+        topic = list(dict.fromkeys(topic))
+        if topic:
+            need = len(topic) if len(topic) <= 2 else math.ceil(len(topic) / 2)
+            tfs = ix.tf
+            mask &= np.array([sum(1 for t in topic if t in tfs[i]) >= need for i in range(len(items))])
+        mask &= np.array([(not pq.get("after") or x["date"] >= pq["after"]) and (not pq.get("before") or x["date"] <= pq["before"]) for x in items])
     if intent == "latest" and ppl and (not srcs or "meeting" in srcs):
         pool = [i for i in range(len(items)) if mask[i] and items[i]["source"] == "meeting" and all(p in items[i]["people"] for p in ppl)]
         pool = [i for i in pool if items[i]["n_people"] == 2] or [i for i in pool if items[i]["n_people"] <= 3] or pool
@@ -292,7 +302,8 @@ def answer(ix, q, depth="brief"):
         pass
     note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
     ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
-    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    window = f'WINDOW USED: {pq.get("after")} to {pq.get("before")}\n' if pq.get("after") or pq.get("before") else ""
+    stream = llm(ix.prof, ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
