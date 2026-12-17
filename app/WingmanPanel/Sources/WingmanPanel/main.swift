@@ -280,7 +280,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
     case "settings": menuSettings()
     case "landed":
-      live.log = [("Tolga, what did you and Lena agree on for the SDR fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
+      live.log = [("Alex, what did you and Maya agree on for the pilot fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
       var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/recap")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       req.httpBody = try? JSONSerialization.data(withJSONObject: ["file": ProcessInfo.processInfo.environment["WINGMAN_DEMO_LIVE"] ?? ""])
       URLSession.shared.dataTask(with: req) { d, _, _ in let r = d.flatMap { try? JSONDecoder().decode(Recap.self, from: $0) }

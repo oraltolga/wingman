@@ -429,7 +429,7 @@ def live_tail(prof, minutes=5, max_chars=4000):
         try:
             if datetime.fromisoformat(x["ts"].replace("Z", "+00:00")) < cut: continue
         except Exception: pass
-        out.append(("Tolga" if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", ""))
+        out.append((prof.user if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", ""))
     return "\n".join(out)[-max_chars:]
 
 def answer(ix, q, depth="brief", live=False):

@@ -8,3 +8,4 @@ results*.json
 .venv/
 __pycache__/
 uv.lock.bak
+app/WingmanWidget/build/

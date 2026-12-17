@@ -1,0 +1,33 @@
+# xcodegen spec for the Wingman desktop widget (WidgetKit app extension).
+# Regenerate the project after edits: cd app/WingmanWidget && xcodegen generate
+# make-app.sh builds it with xcodebuild (no signing here) and signs it when embedding.
+name: WingmanWidget
+options:
+  bundleIdPrefix: com.verluna
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  WingmanWidget:
+    type: app-extension
+    platform: macOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_NAME: WingmanWidget
+        PRODUCT_BUNDLE_IDENTIFIER: com.verluna.wingman.widget
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: WingmanWidget.entitlements
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework

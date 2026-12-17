@@ -169,7 +169,7 @@ function run(s){
     cap('<b>Medium signal</b> (no name, 1:1). The wing banks, the question slides out of it. Nothing opens. Press ⌥Space to take it.') }
   if(s==='asked'){ bankT=14; ghostOff(); $('ptext').textContent='You were asked'; $('ptext').style.color='var(--live)';
     after(RM?0:120,()=>{ pillWidth(760); openSheet() });
-    $('q').textContent='“Tolga, when is the pilot read-out planned?”'; hints([['esc','close'],['⌘','shortcuts']]); document.querySelectorAll('#seg>span').forEach(s=>s.classList.toggle('on',s.dataset.d==='say'));
+    $('q').textContent='“Alex, when is the pilot read-out planned?”'; hints([['esc','close'],['⌘','shortcuts']]); document.querySelectorAll('#seg>span').forEach(s=>s.classList.toggle('on',s.dataset.d==='say'));
     sources([['Meeting · 14 Dec','Pilot planning'],['Jira · PIL-42','Read-out date'],['Slack · #pilot','Timeline post']],360);
     $('atext').innerHTML='<span style="color:var(--t4)">…</span>'; $('lat').textContent='sources 0.8 s';
     const end=stream('The read-out is planned for the end of March. We use the onboarding play, and the second read-out follows in June.',$('atext'),1300);
