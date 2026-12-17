@@ -165,7 +165,8 @@ def src_wingman_live(prof, cfg, since):
         head = f"{title} ({st.date().isoformat()}; live transcript by Wingman)"
         for s in range(0, len(lines), 8):
             seg = lines[s:s + 10]
-            txt = "\n".join((prof.user if x.get("speaker") == "me" else "Them") + ": " + x.get("text", "") for x in seg)
+            txt = "\n".join((prof.user if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", "") for x in seg)
+            names = names + " " + " ".join({(x.get("name") or "").lower() for x in seg})
             out.append(dict(id=f"live:{f}:{s}", source="meeting", date=st.date().isoformat(), title=title, head=head, text=txt[:2500],
                             group=f"live:{f}", people=names, n_people=(b or {}).get("attendees", 0) or 0, url=None))
     return out
@@ -398,7 +399,7 @@ def live_tail(prof, minutes=5, max_chars=4000):
         try:
             if datetime.fromisoformat(x["ts"].replace("Z", "+00:00")) < cut: continue
         except Exception: pass
-        out.append(("Tolga" if x.get("speaker") == "me" else "Them") + ": " + x.get("text", ""))
+        out.append(("Tolga" if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", ""))
     return "\n".join(out)[-max_chars:]
 
 def answer(ix, q, depth="brief", live=False):
@@ -586,7 +587,7 @@ def build_recap(ix, fname=None):
     if not f: return {}
     lines = [json.loads(l) for l in open(os.path.join(d, f)) if l.strip()]
     if not lines: return {"file": f, "summary": [], "decisions": [], "my_actions": [], "others_actions": []}
-    txt = "\n".join((prof.user if x.get("speaker") == "me" else "Them") + ": " + x.get("text", "") for x in lines)[-60000:]
+    txt = "\n".join((prof.user if x.get("speaker") == "me" else (x.get("name") or "Them")) + ": " + x.get("text", "") for x in lines)[-60000:]
     r = llm_struct(prof, prof.deep_model, RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
     r["file"] = f; r["lines"] = len(lines)
     od = os.path.join(prof.store, "recaps"); os.makedirs(od, exist_ok=True); json.dump(r, open(os.path.join(od, f.replace(".jsonl", ".json")), "w"), indent=1)

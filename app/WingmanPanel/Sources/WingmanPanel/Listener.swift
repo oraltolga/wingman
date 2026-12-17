@@ -92,7 +92,8 @@ final class Segmenter {
     let s = seg; seg = []
     guard s.count > 4800, let (text, raw) = try? await tr.transcribe(s), !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
     let lag = Date().timeIntervalSince(lastArrival)
-    onLine(["speaker": speaker, "start_s": (segStart * 100).rounded() / 100, "end_s": (clock * 100).rounded() / 100, "text": text, "raw": raw,
+    let wEnd = lastArrival, wStart = lastArrival.addingTimeInterval(-(clock - segStart))
+    onLine(["speaker": speaker, "w_start": wStart.timeIntervalSince1970, "w_end": wEnd.timeIntervalSince1970, "start_s": (segStart * 100).rounded() / 100, "end_s": (clock * 100).rounded() / 100, "text": text, "raw": raw,
             "lag_s": (lag * 100).rounded() / 100, "ts": ISO8601DateFormatter().string(from: Date())])
   }
 }
@@ -153,6 +154,7 @@ final class SystemTap {
   var onLine: ((String, String) -> Void)?
   var onLevel: ((Double) -> Void)?
   var onSpeechStart: ((String) -> Void)?
+  let meet = MeetSpeakers()
   private var lvMe = 0.0, lvOthers = 0.0, lastLevel = Date()
   nonisolated func rms(_ s: [Float]) -> Double { guard !s.isEmpty else { return 0 }; var a: Float = 0; for x in s { a += x * x }; return Double(sqrt(a / Float(s.count))) }
   func level(_ who: String, _ v: Double) {
@@ -179,6 +181,7 @@ final class SystemTap {
     do { try startMic() } catch { set("mic failed: \(error.localizedDescription)") }
     do { try tap.start { [weak self] b in guard let self else { return }; let s = self.sysConv.convert(b); self.others?.feed(s); let v = self.rms(s); DispatchQueue.main.async { self.level("others", v) } } }
     catch { set("system audio failed: \(error.localizedDescription)") }
+    if MeetSpeakers.trusted(prompt: true) { meet.start() }   // speaker names from Google Meet (needs Accessibility permission)
     running = true; set("listening")
   }
   func startMic() throws {
@@ -193,7 +196,7 @@ final class SystemTap {
     }
   }
   func stop() {
-    engine.stop(); tap.stop(); running = false; out?.closeFile(); set("stopped · \(outPath)")
+    engine.stop(); tap.stop(); meet.stop(); running = false; out?.closeFile(); set("stopped · \(outPath)")
   }
   private func set(_ s: String) { status = s; onStatus?(s) }
   private func words(_ t: String) -> Set<String> { Set(t.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 }) }
@@ -211,7 +214,12 @@ final class SystemTap {
     }
     commit(l, text)
   }
-  private func commit(_ l: [String: Any], _ text: String) {
+  private func commit(_ l0: [String: Any], _ text: String) {
+    var l = l0
+    if (l["speaker"] as? String) == "others", let a = l["w_start"] as? Double, let b = l["w_end"] as? Double {
+      let who = meet.speaker(from: Date(timeIntervalSince1970: a), to: Date(timeIntervalSince1970: b)); if !who.isEmpty { l["name"] = who }
+    }
+    l.removeValue(forKey: "w_start"); l.removeValue(forKey: "w_end")
     onLine?(l["speaker"] as? String ?? "", text)
     if let d = try? JSONSerialization.data(withJSONObject: l, options: [.sortedKeys]) { out?.write(d + "\n".data(using: .utf8)!) }
     set("listening · last: \(l["speaker"] ?? "") \(String(text.prefix(40)))")
