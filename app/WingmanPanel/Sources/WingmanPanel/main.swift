@@ -71,7 +71,7 @@ struct IslandView: View {
         TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
           .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
           .onSubmit { m.ask() }
-        Text("⌥Space").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
+        Text("⌃⌥Space").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
       }
       .padding(.horizontal, 14).frame(width: 740, height: 38)
       .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 19))
@@ -125,6 +125,38 @@ struct IslandView: View {
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
   let m = Model(); var panel: KeyPanel!; var hk: EventHotKeyRef?
+  var statusItem: NSStatusItem!
+  var hotkeyLabel = "none"
+  let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
+
+  func setupStatusItem() {
+    statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    if let b = statusItem.button {
+      let img = NSImage(systemSymbolName: "airplane", accessibilityDescription: "Wingman")
+      img?.isTemplate = true; b.image = img; b.toolTip = "Wingman (\(hotkeyLabel))"
+    }
+    let menu = NSMenu()
+    let open = NSMenuItem(title: "Open Wingman  (\(hotkeyLabel))", action: #selector(menuOpen), keyEquivalent: ""); open.target = self
+    menu.addItem(open); menu.addItem(.separator()); menu.addItem(healthItem)
+    let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
+    menu.addItem(.separator()); menu.addItem(quit)
+    statusItem.menu = menu
+    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshHealth() } }
+    refreshHealth()
+  }
+  @objc func menuOpen() { show() }
+  @objc func menuQuit() { NSApp.terminate(nil) }
+  func refreshHealth() {
+    let url = URL(string: "http://127.0.0.1:\(m.port)/health")!
+    URLSession.shared.dataTask(with: url) { data, _, _ in
+      var title = "Ask service: not reachable"
+      if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = j["items"] as? Int {
+        let errs = (j["errors"] as? [String: Any])?.count ?? 0
+        title = "Ask service: \(n) items" + (errs > 0 ? " · \(errs) source error(s)" : " · ok")
+      }
+      DispatchQueue.main.async { self.healthItem.title = title }
+    }.resume()
+  }
   func applicationDidFinishLaunching(_ n: Notification) {
     let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 380), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .statusBar
@@ -136,6 +168,7 @@ struct IslandView: View {
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
       if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }; return e }
     registerHotKey()
+    setupStatusItem()
     let args = CommandLine.arguments
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
       show(); m.question = args[i + 1]
@@ -161,8 +194,14 @@ struct IslandView: View {
     InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
       let me = Unmanaged<App>.fromOpaque(ud!).takeUnretainedValue(); DispatchQueue.main.async { me.toggle() }; return noErr
     }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-    let id = EventHotKeyID(signature: OSType(0x57494E47), id: 1)
-    RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &hk)
+    // ⌥Space is used by other apps (e.g. Gemini). Try free combos in order.
+    let combos: [(UInt32, UInt32, String)] = [(UInt32(kVK_Space), UInt32(controlKey | optionKey), "⌃⌥Space"),
+                                             (UInt32(kVK_ANSI_W), UInt32(controlKey | optionKey), "⌃⌥W")]
+    for (i, c) in combos.enumerated() {
+      let id = EventHotKeyID(signature: OSType(0x57494E47), id: UInt32(i + 1))
+      if RegisterEventHotKey(c.0, c.1, id, GetApplicationEventTarget(), 0, &hk) == noErr { hotkeyLabel = c.2; break }
+    }
+    FileHandle.standardError.write("hotkey: \(hotkeyLabel)\n".data(using: .utf8)!)
   }
 }
 
