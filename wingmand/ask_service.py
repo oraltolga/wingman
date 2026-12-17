@@ -251,10 +251,10 @@ For "when": list occurrences in date order (oldest first).
 Only say a named person said something if the source line shows that person as the speaker. Lines marked "Speaker" are unknown: write "someone said".
 If the sources do not answer it, say so in one line."""
 
-def llm(prof, model, system, user, json_mode=False, stream=False):
+def llm(prof, model, system, user, json_mode=False, stream=False, max_tokens=900):
     if prof.provider == "anthropic":
         sysmsg = system + ("\nReply with ONE JSON object only. No prose, no code fences." if json_mode else "")
-        body = {"model": model, "max_tokens": 900, "system": [{"type": "text", "text": sysmsg, "cache_control": {"type": "ephemeral"}}],
+        body = {"model": model, "max_tokens": max_tokens, "system": [{"type": "text", "text": sysmsg, "cache_control": {"type": "ephemeral"}}],
                 "messages": [{"role": "user", "content": user}]}
         if not stream:
             r = prof.http.post(f"{prof.base}/messages", json=body, timeout=60); r.raise_for_status()
@@ -419,6 +419,106 @@ def prefetch_next(ix, q, answer_text):
     if len(_next_cache) > 30: _next_cache.pop(next(iter(_next_cache)))
     return nq, txt, sources
 
+
+# ---------- pre-meeting brief ----------
+def google_token(prof):
+    c = json.load(open(os.path.expanduser((prof.p.get("calendar") or {})["google_oauth_file"])))
+    return httpx.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"], "refresh_token": c["refresh_token"], "grant_type": "refresh_token"}, timeout=20).json()["access_token"]
+
+def gdoc_text(tok, doc_id, max_chars=12000):
+    """Google Doc as text incl. tables (Docs API, all tabs) + open comments (Drive API)."""
+    H = {"Authorization": "Bearer " + tok}
+    d = httpx.get(f"https://docs.googleapis.com/v1/documents/{doc_id}", params={"includeTabsContent": "true"}, headers=H, timeout=40).json()
+    out = []
+    def walk(content):
+        for el in content:
+            if "paragraph" in el:
+                t = "".join(e.get("textRun", {}).get("content", "") for e in el["paragraph"].get("elements", []))
+                st = el["paragraph"].get("paragraphStyle", {}).get("namedStyleType", "")
+                if t.strip(): out.append(("#" * int(st[-1]) + " " if st.startswith("HEADING") else "") + t.rstrip())
+            elif "table" in el:
+                for row in el["table"]["tableRows"]:
+                    cells = []
+                    for cell in row["tableCells"]:
+                        o0 = len(out); walk(cell["content"]); cells.append(" / ".join(out[o0:])); del out[o0:]
+                    out.append("| " + " | ".join(cells) + " |")
+    def tabs(ts):
+        for t in ts: walk(t.get("documentTab", {}).get("body", {}).get("content", [])); tabs(t.get("childTabs", []))
+    tabs(d.get("tabs", []))
+    cm = httpx.get(f"https://www.googleapis.com/drive/v3/files/{doc_id}/comments", headers=H, timeout=40,
+                   params={"fields": "comments(author/displayName,content,quotedFileContent/value,resolved)", "pageSize": 100}).json()
+    comments = [f'- {c["author"]["displayName"]} on "{(c.get("quotedFileContent") or {}).get("value", "")[:80]}": {c["content"][:300]}'
+                for c in cm.get("comments", []) if not c.get("resolved")]
+    return d.get("title", ""), "\n".join(out)[:max_chars], comments
+
+def find_event(prof, tok, event_id=None, within_min=15):
+    H = {"Authorization": "Bearer " + tok}
+    if event_id:
+        return httpx.get(f"https://www.googleapis.com/calendar/v3/calendars/primary/events/{event_id}", headers=H, timeout=20).json()
+    now = datetime.now(timezone.utc)
+    ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers=H, timeout=20,
+                   params={"timeMin": now.isoformat(), "timeMax": (now + timedelta(minutes=within_min)).isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
+    items = [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= 2]
+    return items[0] if items else None
+
+BRIEF = """You prepare {user} for a meeting that starts soon. {user}'s role: {role}
+Use ONLY the material given. Be concrete, short, simplified technical English.
+Return ONE JSON object:
+{{"purpose": "<1 sentence>",
+ "your_stake": "<1-2 sentences: what {user} owns or must watch>",
+ "open_threads": ["<who said/asked what, still open>", ...max 5],
+ "people": [{{"name": "...", "cares_about": "<few words>"}} ...max 6],
+ "raise": [{{"point": "<short>", "why": "<1 sentence>", "comment": "<ready-to-paste doc comment or message, 1-3 sentences>", "anchor": "<exact phrase in the doc, or empty>"}} ...max 4],
+ "likely_questions": [{{"q": "<question someone may ask {user}>", "say": "<2-3 sentences {user} can say>", "deep": "<evidence + sources in 2-4 bullets>"}} ...max 5]}}"""
+
+def build_brief(ix, event_id=None):
+    prof = ix.prof; tok = google_token(prof)
+    ev = find_event(prof, tok, event_id)
+    if not ev or "id" not in ev: return None
+    title = ev.get("summary", ""); att = [a.get("displayName") or a.get("email", "").split("@")[0] for a in ev.get("attendees", []) if not a.get("resource")]
+    start = ev.get("start", {}).get("dateTime", "")
+    blob = (ev.get("description") or "") + " " + " ".join(a.get("fileUrl", "") for a in ev.get("attachments", []))
+    # Slack posts about this meeting in the 4 days before it (by meaning), e.g. "please review the doc for tomorrow's discussion"
+    with ix.lock: items = list(ix.items); E = ix.E
+    st_day = start[:10]; lo = (date.fromisoformat(st_day) - timedelta(days=4)).isoformat() if st_day else ""
+    qv = ix.embed([f"{title}. {(ev.get('description') or '')[:300]}"], query=True)[0]
+    cand = [i for i, x in enumerate(items) if x["source"] == "slack" and lo <= x["date"] <= st_day]
+    cand.sort(key=lambda i: -float(E[i] @ qv)); slack_hits = [items[i] for i in cand[:6]]
+    blob += " " + " ".join(x["text"] for x in slack_hits)
+    doc_ids = list(dict.fromkeys(re.findall(r"docs\.google\.com/(?:document|presentation|spreadsheets)/d/([A-Za-z0-9_-]{20,})", blob)))
+    parts = []
+    for did in doc_ids[:3]:
+        try:
+            t, txt, com = gdoc_text(tok, did); parts.append(f"## DOC: {t}\n{txt}\n## OPEN COMMENTS\n" + "\n".join(com))
+        except Exception as e: parts.append(f"## DOC {did}: not readable ({type(e).__name__})")
+    # Slack posts that link the docs or name the meeting; recent items with these people; last meeting with them
+    hits = slack_hits
+    names = [n.split()[0].lower() for n in att if n]
+    prev = sorted({x["group"]: x for x in items if x["source"] == "meeting" and x["date"] < start[:10] and sum(n in x["people"] for n in names) >= max(1, min(3, len(names) // 2))}.values(), key=lambda x: x["date"])[-2:]
+    prev_txt = [x for x in items if x["source"] == "meeting" and x["group"] in {p["group"] for p in prev} and ":s" in x["id"]][:8]
+    ctx = "\n\n".join(parts + ["## SLACK\n" + "\n".join(f"[{x['date']}] {x['text'][:800]}" for x in hits),
+                               "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
+    user_msg = f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
+    raw = llm(prof, prof.deep_model, BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, json_mode=True, max_tokens=4000)
+    try: b = json.loads(raw)
+    except Exception: b = {"purpose": raw[:300]}
+    b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
+    d = os.path.join(prof.store, "briefs"); os.makedirs(d, exist_ok=True)
+    json.dump(b, open(os.path.join(d, ev["id"] + ".json"), "w"), indent=1)
+    return b
+
+def latest_brief(prof):
+    d = os.path.join(prof.store, "briefs")
+    if not os.path.isdir(d): return None
+    now = datetime.now(timezone.utc); best = None
+    for f in os.listdir(d):
+        try: b = json.load(open(os.path.join(d, f)))
+        except Exception: continue
+        try: st = datetime.fromisoformat(b["start"])
+        except Exception: continue
+        if now - timedelta(hours=2) <= st <= now + timedelta(minutes=20) and (best is None or st < datetime.fromisoformat(best["start"])): best = b
+    return best
+
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
     ix = Index(prof)
@@ -428,9 +528,24 @@ def serve(prof, port, refresh_minutes):
             except Exception as e: ix.status["errors"]["refresh"] = str(e)[:300]
             time.sleep(refresh_minutes * 60)
     threading.Thread(target=loop, daemon=True).start()
+    def brief_loop():
+        done = set()
+        while True:
+            try:
+                tok = google_token(prof); ev = find_event(prof, tok, None, within_min=11)
+                if ev and ev.get("id") not in done:
+                    done.add(ev["id"]); build_brief(ix, ev["id"])
+            except Exception as e: ix.status["errors"]["brief"] = str(e)[:200]
+            time.sleep(60)
+    if prof.p.get("calendar"): threading.Thread(target=brief_loop, daemon=True).start()
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
+            if self.path.startswith("/brief"):
+                qs = dict(x.split("=", 1) for x in (self.path.split("?", 1)[1].split("&") if "?" in self.path else []) if "=" in x)
+                b = build_brief(ix, qs.get("event")) if qs.get("build") == "1" else latest_brief(prof)
+                out = json.dumps(b or {}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/now":
                 out = json.dumps(current_meeting(prof) or {}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return

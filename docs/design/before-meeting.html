@@ -1,0 +1,119 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Wingman — Before the meeting</title>
+<link rel="stylesheet" href="https://rsms.me/inter/inter.css">
+<style>
+:root{--bg:#08090a;--panel:#0f1011;--surface:#17181a;--t1:#f7f8f8;--t2:#d0d6e0;--t3:#8a8f98;--t4:#62666d;--live:#27a644;--b:rgba(255,255,255,0.08)}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--t2);font-family:Inter,-apple-system,sans-serif;font-feature-settings:"cv01","ss03";-webkit-font-smoothing:antialiased;height:100vh;overflow:hidden}
+.kbd{font-family:"SF Mono",monospace;font-size:10.5px;color:var(--t2);border:1px solid var(--b);border-radius:5px;padding:1px 6px}
+.h{display:inline-flex;gap:5px;align-items:center;font-size:11.5px;color:var(--t3);white-space:nowrap}
+#stage{position:absolute;inset:0;display:flex;justify-content:center}
+#island{position:absolute;top:14px;display:flex;flex-direction:column;align-items:center}
+.pill{background:#000;border:1px solid var(--b);border-radius:22px;height:44px;display:flex;align-items:center;gap:12px;padding:0 16px 0 10px;white-space:nowrap}
+.pill svg{width:26px;height:26px}.pill svg path{fill:var(--t1)}
+.ttl{font-size:13.5px;color:var(--t1);font-weight:510}.meta{font-size:12.5px;color:var(--t3)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--t3)}
+.ready{color:var(--live)}
+.sheet{margin-top:8px;width:820px;background:var(--panel);border:1px solid var(--b);border-radius:18px;padding:14px;opacity:0;transform:translateY(-6px) scale(.97);transform-origin:50% 0;transition:opacity .22s,transform .38s cubic-bezier(.2,.9,.25,1.05);pointer-events:none}
+.sheet.on{opacity:1;transform:none;pointer-events:auto}
+.head{display:flex;align-items:center;gap:14px;padding:4px 6px 12px}
+.head h2{font-size:18px;font-weight:510;color:var(--t1);letter-spacing:-.2px}
+.ava{display:flex}.ava span{width:24px;height:24px;border-radius:50%;background:#23252a;color:var(--t2);font-size:10px;display:flex;align-items:center;justify-content:center;margin-left:-6px;border:2px solid var(--panel)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.card{background:var(--surface);border-radius:12px;padding:13px 14px;opacity:0;transform:translateY(8px)}
+.sheet.on .card{animation:in .34s cubic-bezier(.2,.9,.25,1) forwards}
+.sheet.on .card:nth-child(1){animation-delay:.05s}.sheet.on .card:nth-child(2){animation-delay:.1s}.sheet.on .card:nth-child(3){animation-delay:.15s}.sheet.on .card:nth-child(4){animation-delay:.2s}.sheet.on .card:nth-child(5){animation-delay:.25s}.sheet.on .card:nth-child(6){animation-delay:.3s}
+@keyframes in{to{opacity:1;transform:none}}
+.lbl{font-size:10px;letter-spacing:1.4px;font-weight:590;color:var(--t4);text-transform:uppercase;margin-bottom:7px;display:flex;justify-content:space-between}
+.card p{font-size:13.5px;line-height:1.5;color:var(--t1)}
+.li{font-size:13px;line-height:1.45;color:var(--t2);padding:6px 0;border-top:1px solid rgba(255,255,255,.05);display:flex;gap:10px;justify-content:space-between;align-items:flex-start}
+.li:first-of-type{border-top:0;padding-top:0}
+.li b{color:var(--t1);font-weight:510}
+.ib{font-size:11.5px;color:var(--t2);border:1px solid var(--b);border-radius:7px;padding:3px 8px;white-space:nowrap;cursor:pointer}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{background:#1f2023;border-radius:8px;padding:5px 9px;font-size:12px;color:var(--t2)}.chip b{color:var(--t1);font-weight:510}
+.wide{grid-column:1/3}
+.foot{display:flex;justify-content:space-between;align-items:center;padding:12px 6px 2px;font-size:11.5px;color:var(--t4)}
+/* landed + next up */
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+/* settings */
+.set{width:520px}.opt{display:flex;justify-content:space-between;align-items:center;padding:10px 4px;border-top:1px solid rgba(255,255,255,.05);font-size:13px;color:var(--t2)}
+.seg{display:inline-flex;background:#0d0e0f;border-radius:9px;padding:3px;gap:2px}.seg span{font-size:12px;font-weight:510;color:var(--t3);padding:4px 10px;border-radius:7px}.seg span.on{background:#2a2b2f;color:var(--t1)}
+.tog{width:34px;height:20px;border-radius:10px;background:var(--live);position:relative}.tog:after{content:"";position:absolute;right:2px;top:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+/* widget */
+.wdg{position:absolute;right:32px;top:90px;width:300px;background:#141516;border:1px solid var(--b);border-radius:22px;padding:16px;opacity:0;transition:opacity .25s}
+.wdg.on{opacity:1}
+#ctl{position:absolute;left:24px;bottom:24px;display:flex;gap:6px;flex-wrap:wrap;max-width:62%}
+#ctl button{font:inherit;font-size:12px;color:var(--t2);background:#121315;border:1px solid var(--b);border-radius:8px;padding:7px 11px;cursor:pointer}
+#cap{position:absolute;right:24px;bottom:24px;font-size:12.5px;color:var(--t3);max-width:34%;text-align:right}#cap b{color:var(--t1);font-weight:510}
+</style></head><body>
+<div id="stage"><div id="island">
+ <div class="pill" id="pill"></div>
+ <div class="sheet" id="sheet"></div>
+</div>
+<div class="wdg" id="wdg"></div>
+</div>
+<div id="ctl">
+ <button onclick="show('morning')">08:00 · morning batch</button>
+ <button onclick="show('soon')">10 min before</button>
+ <button onclick="show('brief')">Open the brief</button>
+ <button onclick="show('b2b')">Back-to-back: landed + next up</button>
+ <button onclick="show('now')">Prepare now (no brief yet)</button>
+ <button onclick="show('settings')">Settings</button>
+ <button onclick="show('widget')">Desktop widget</button>
+</div>
+<div id="cap"></div>
+<script>
+const W='<svg viewBox="0 0 100 100"><path d="M18 84 C 20 60, 28 44, 50 35 C 65 28, 80 21, 91 10 C 90 30, 78 45, 57 51 C 42 55, 29 63, 18 84 Z"/><path d="M27 83 C 31 69, 39 59, 55 55 C 65 52, 75 50, 85 43 C 81 57, 69 63, 55 65 C 44 66, 35 71, 27 83 Z"/><path d="M32 85 C 37 77, 45 73, 57 72 C 64 71, 71 71, 77 67 C 73 77, 65 81, 55 81 C 47 81, 39 82, 32 85 Z"/></svg>';
+const $=id=>document.getElementById(id);
+const brief=`
+ <div class="head"><h2>Pilot planning review</h2><span class="meta">10:30–11:30 · Meet</span><span style="flex:1"></span>
+  <div class="ava"><span>AL</span><span>MR</span><span>JK</span><span>SP</span><span>+3</span></div></div>
+ <div class="grid">
+  <div class="card"><div class="lbl">In one line</div><p>Agree the pilot scope and the read-out date before goals lock on Friday.</p></div>
+  <div class="card"><div class="lbl">Your stake</div><p>You own the measurement: tagging and the baseline. Watch for a target set before the baseline exists.</p></div>
+  <div class="card"><div class="lbl">Raise <span>⌘C copies</span></div>
+   <div class="li"><span><b>Baseline first</b> · targets from Q2</span><span class="ib">Copy</span></div>
+   <div class="li"><span><b>Name the core systems</b> in the doc</span><span class="ib">Copy</span></div></div>
+  <div class="card"><div class="lbl">Open threads</div>
+   <div class="li"><span><b>Maya</b> asked who defines “active user” (doc comment, 2 days ago)</span></div>
+   <div class="li"><span><b>Alex</b>: pilot start blocked on access (Slack, yesterday)</span></div></div>
+  <div class="card"><div class="lbl">People · what they care about</div><div class="chips">
+   <span class="chip"><b>Alex</b> cost</span><span class="chip"><b>Maya</b> definitions</span><span class="chip"><b>Jon</b> timeline</span><span class="chip"><b>Sam</b> adoption</span></div></div>
+  <div class="card"><div class="lbl">Likely questions <span>answers ready</span></div>
+   <div class="li"><span>“When is the read-out?”</span><span class="ib">Say it</span></div>
+   <div class="li"><span>“How do we measure it?”</span><span class="ib">Say it</span></div></div>
+ </div>
+ <div class="foot"><span>From: invite · 1 doc (tables + 4 comments) · 2 Slack threads · last meeting with Maya, 12 Dec</span><span class="h"><span class="kbd">↩</span>start listening</span></div>`;
+function pill(html){ $('pill').innerHTML=W+html }
+function sheet(html){ const s=$('sheet'); s.classList.remove('on'); s.className='sheet'+(html?'':''); s.innerHTML=html||''; if(html) requestAnimationFrame(()=>requestAnimationFrame(()=>s.classList.add('on'))) }
+function cap(h){ $('cap').innerHTML=h }
+function show(k){
+  $('wdg').classList.remove('on'); $('sheet').style.width='';
+  if(k==='morning'){ pill(`<span class="ttl">Today · 6 meetings</span><span class="meta ready">● 6 briefs ready</span><span class="h"><span class="kbd">⌥Space</span>open</span>`); sheet('');
+    cap('<b>08:00 morning batch.</b> All of today\'s briefs are built at once. Great for back-to-back days. The pill shows it once, then goes away.') }
+  if(k==='soon'){ pill(`<span class="ttl">Next · Pilot planning review</span><span class="meta">in 9 min</span><span class="meta ready">● brief ready</span><span class="h"><span class="kbd">⌥Space</span>brief</span>`); sheet('');
+    cap('<b>10 min before</b> (configurable): the brief is refreshed with anything new since the morning, and the pill appears on its own. Not a popup — just the pill.') }
+  if(k==='brief'){ pill(`<span class="ttl">Next · Pilot planning review</span><span class="meta">in 9 min</span><span class="h"><span class="kbd">esc</span>close</span><span class="h"><span class="kbd">↩</span>start listening</span>`); sheet(brief);
+    cap('<b>The brief.</b> Six cards land one by one. Raise points have ready comments (Copy). Likely questions already have answers — in the meeting they show instantly.') }
+  if(k==='b2b'){ pill(`<span class="ttl">Landed · Standup</span><span class="meta">· next in 3 min</span><span class="h"><span class="kbd">⌥Space</span>next brief</span>`); $('sheet').style.width='820px';
+    sheet(`<div class="duo"><div class="card"><div class="lbl">Just ended · Standup</div><div class="li"><span>“Is the access fixed?”</span><span class="meta">answered</span></div><div class="li"><span>Your action: send the plan to Maya</span><span class="ib">Copy draft</span></div></div>
+     <div class="card"><div class="lbl">Next up · in 3 min</div><p style="font-size:15px;font-weight:510;margin-bottom:6px">Pilot planning review</p><p style="color:var(--t2);font-size:13px">Agree scope and read-out date. You own measurement.</p>
+     <div class="li" style="margin-top:8px"><span><b>Raise:</b> baseline first</span><span class="ib">Copy</span></div></div></div>
+     <div class="foot"><span>Listening continues into the next meeting</span><span class="h"><span class="kbd">↩</span>open full brief</span></div>`);
+    cap('<b>Back-to-back.</b> When a meeting ends and the next starts within 5 min, the landing card shows both: what just happened, and the next brief.') }
+  if(k==='now'){ pill(`<span class="ttl">Next · Partner sync</span><span class="meta">in 42 min</span><span class="meta">no brief yet</span><span class="h"><span class="kbd">↩</span>prepare now</span>`); sheet('');
+    cap('<b>Prepare now.</b> Any time before a meeting: ⌥Space then ↩ builds the brief on demand (~15–30 s), cards fill in as they arrive.') }
+  if(k==='settings'){ pill(`<span class="ttl">Wingman · Settings</span><span class="h"><span class="kbd">esc</span>close</span>`); $('sheet').style.width='560px';
+    sheet(`<div class="set"><div class="lbl" style="padding:4px">Before meetings</div>
+     <div class="opt"><span>Morning batch</span><span class="seg"><span>Off</span><span class="on">08:00</span><span>09:00</span></span></div>
+     <div class="opt"><span>Refresh before each meeting</span><span class="seg"><span>5</span><span class="on">10</span><span>15</span><span>30 min</span></span></div>
+     <div class="opt"><span>Show the pill when a brief is ready</span><span class="tog"></span></div>
+     <div class="opt"><span>Only meetings with 2+ people</span><span class="tog"></span></div>
+     <div class="opt"><span>Start listening when the meeting starts</span><span class="seg"><span class="on">Ask</span><span>Always</span><span>Never</span></span></div></div>`);
+    cap('<b>You decide the timing.</b> Morning batch for busy days, a refresh before each meeting, and whether listening starts on its own.') }
+  if(k==='widget'){ pill(`<span class="ttl">Wingman</span><span class="h"><span class="kbd">⌥Space</span>open</span>`); sheet(''); $('wdg').classList.add('on');
+    $('wdg').innerHTML=`<div class="lbl">Next · in 9 min</div><p style="font-size:15px;color:var(--t1);font-weight:510;margin-bottom:6px">Pilot planning review</p><p style="font-size:12.5px;color:var(--t3);margin-bottom:12px">You own measurement · 2 points to raise</p>
+     <div class="li"><span>11:30 Design review</span><span class="meta ready">ready</span></div><div class="li"><span>14:00 Maya / You</span><span class="meta ready">ready</span></div><div class="li"><span>16:00 Partner sync</span><span class="meta">at 15:50</span></div>`;
+    cap('<b>Desktop widget.</b> Glance at the day: next meeting, its one-line purpose, and which briefs are ready.') }
+}
+show('soon');
+</script></body></html>
