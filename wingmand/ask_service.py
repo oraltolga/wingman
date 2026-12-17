@@ -240,7 +240,7 @@ class Index:
 PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab). Today is {today}.
 Return JSON: {{"people":[first names, excluding {user}],"after":"YYYY-MM-DD|null","before":"YYYY-MM-DD|null",
 "sources":[subset of "meeting","slack","jira","gitlab" the question restricts to; empty = all],
-"intent":"when|latest|status|decision|summary|list|other","search":"<key terms>"}}
+"intent":"when|latest|status|decision|summary|list|other","search":"<key terms>","expand":["<2-4 alternative phrasings or names the same thing may be called, e.g. a project's full name, a form's other name>"]}}
 "when" = asks when/how often. "latest" = last time / last meeting / most recent. "list" = asks which/what items."""
 ANSWER = """You are Wingman, answering {user}'s question from their work memory. Use ONLY the sources.
 Be direct. No hedging when the sources contain the answer.
@@ -292,13 +292,22 @@ def recency(d, today):
 def retrieve(ix, q):
     prof = ix.prof; today = date.today(); t0 = time.time()
     pr = {}
-    th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, PARSE.format(user=prof.user, today=today), q, json_mode=True))); th.start()
+    gl = prof.p.get("glossary") or {}
+    sysp = PARSE.format(user=prof.user, today=today) + ("\nGLOSSARY (use it for search/expand):\n" + "\n".join(f"- {k}: {v}" for k, v in gl.items()) if gl else "")
+    th = threading.Thread(target=lambda: pr.update(p=llm(prof, prof.parse_model, sysp, q, json_mode=True))); th.start()
     qe = ix.embed([q], query=True)[0]; t_emb = time.time() - t0; th.join(); pq = json.loads(pr.get("p") or "{}"); t_parse = time.time() - t0
     with ix.lock:
         items, E = ix.items, ix.E
         dense = E @ qe
         sq = pq.get("search"); sq = " ".join(sq) if isinstance(sq, list) else (sq or "")
-        sc = dense + 0.15 * ix.bm25(q + " " + sq) + np.array([recency(x["date"], today) for x in items], np.float32)
+        alts = [a for a in (pq.get("expand") or []) if isinstance(a, str) and a.strip()][:4]
+        if sq.strip() or alts:
+            try:
+                QE = ix.embed([x for x in [sq] + alts if x.strip()], query=True)
+                dense = np.maximum(dense, (E @ QE.T).max(axis=1))
+            except Exception: pass
+        sq = " ".join([sq] + alts)
+        sc = dense + float(prof.p.get("keyword_weight", 0.35)) * ix.bm25(q + " " + sq) + np.array([recency(x["date"], today) for x in items], np.float32)
     ids = [i.lower() for i in re.findall(r"[A-Za-z]+-\d+|!\d+", q)]
     ppl = [p.lower() for p in pq.get("people") or []]; srcs = set(pq.get("sources") or [])
     def ok(x):
