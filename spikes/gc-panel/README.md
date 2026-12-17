@@ -11,5 +11,5 @@ Run: `swift build -c release && .build/release/GCPanel` (toggle with ⌥Space) �
 | On screen meanwhile | `kCGWindowIsOnscreen = true` | ✅ |
 | Fixed pane during stream | 1 layout size across 50 samples while text streamed | ✅ |
 | Motion ≤ 150 ms | 20 toggles: p50 119 ms, max 130 ms | ✅ |
-| Global hotkey | registered (Carbon `RegisterEventHotKey`, no Accessibility permission needed) | ✅ registered · manual 10/10 press test pending |
-| Real meeting share | not tested yet (do it in a Google Meet / Zoom share) | ⏳ |
+| Global hotkey | registered (Carbon `RegisterEventHotKey`, no Accessibility permission needed) | ✅ registered · manual 10/10 presses passed |
+| Real meeting share | panel not visible to others in a live share (manual check) | ✅ |
