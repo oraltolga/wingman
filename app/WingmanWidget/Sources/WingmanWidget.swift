@@ -20,15 +20,18 @@ struct BriefLite: Decodable { let event_id: String?; let title: String?; let sta
 
 enum Feed {
   static let base = "http://127.0.0.1:" + (ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787")
-  static func get<T: Decodable>(_ path: String, _ t: T.Type) async -> T? {
-    guard let u = URL(string: base + path) else { return nil }
+  static let ports = ["8787", "8788"]   // work + personal profile services (whichever run)
+  static func get<T: Decodable>(_ path: String, _ t: T.Type, port: String? = nil) async -> T? {
+    guard let u = URL(string: (port.map { "http://127.0.0.1:" + $0 } ?? base) + path) else { return nil }
     var req = URLRequest(url: u); req.timeoutInterval = 8
     guard let (d, r) = try? await URLSession.shared.data(for: req), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }
     return try? JSONDecoder().decode(T.self, from: d)
   }
   /// nil = service not reachable
   static func load() async -> [Meeting]? {
-    if let t = await get("/today", Today.self), t.error == nil || !t.meetings.isEmpty { return t.meetings }
+    var all: [Meeting] = []; var reached = false
+    for p in ports { if let t = await get("/today", Today.self, port: p) { reached = true; all += t.meetings } }
+    if reached { return all.sorted { ($0.startDate ?? .distantFuture) < ($1.startDate ?? .distantFuture) } }
     guard let b = await get("/brief", BriefLite.self) else { return nil }
     guard b.error == nil, let st = b.start, let title = b.title else { return [] }
     return [Meeting(id: b.event_id, title: title, start: st, end: nil, attendees: b.attendees, brief_ready: true, purpose: b.purpose, brief_at: nil)]
@@ -69,7 +72,13 @@ let BG = Color(red: 0.078, green: 0.082, blue: 0.086)          // #141516
 let T1 = Color(white: 0.93), T2 = Color(white: 0.72), T3 = Color(white: 0.52), T4 = Color(white: 0.38)
 let READY = Color(red: 0.45, green: 0.78, blue: 0.56)
 
-func hhmm(_ d: Date?) -> String { guard let d else { return "" }; let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: d) }
+func hhmm(_ d: Date?) -> String {
+  guard let d else { return "" }; let f = DateFormatter(); f.dateFormat = "HH:mm"
+  let cal = Calendar.current
+  if cal.isDateInToday(d) { return f.string(from: d) }
+  if cal.isDateInTomorrow(d) { return "Tmrw " + f.string(from: d) }
+  f.dateFormat = "EEE HH:mm"; return f.string(from: d)
+}
 func until(_ d: Date?, from now: Date) -> String {
   guard let d else { return "" }; let m = Int((d.timeIntervalSince(now) / 60).rounded(.up))
   if m <= 0 { return "now" }; if m < 60 { return "in \(m) min" }
@@ -107,7 +116,7 @@ struct DayView: View {
         } else { Spacer(minLength: 0) }
       } else {
         label("Wingman"); Spacer()
-        Text("No more meetings today").font(.system(size: 14, weight: .medium)).foregroundColor(T1)
+        Text("No meetings in the next 24 h").font(.system(size: 14, weight: .medium)).foregroundColor(T1)
         Spacer()
       }
     }

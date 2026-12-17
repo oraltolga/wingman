@@ -508,7 +508,8 @@ def today_meetings(prof):
     lead = int(prof.p.get("brief_lead_min", 10)); min_people = int(prof.p.get("brief_min_people", 2)); out = []
     try:
         now = datetime.now(timezone.utc)
-        end = datetime.now().astimezone().replace(hour=23, minute=59, second=59, microsecond=0)
+        end = now + timedelta(hours=int(prof.p.get("upcoming_hours", 24)))   # next 24 h by default (not only the rest of today)
+        today = datetime.now().astimezone().date()
         for e in calendar_events(prof, now - timedelta(hours=1), end):
             st, en = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
             if not st or not en or datetime.fromisoformat(en) < now: continue
@@ -517,10 +518,12 @@ def today_meetings(prof):
             if os.path.exists(p):
                 try: b = json.load(open(p))
                 except Exception: b = {}
+            dd = datetime.fromisoformat(st).astimezone().date()
             out.append({"id": e.get("id"), "title": e.get("summary", ""), "start": st, "end": en, "attendees": len(att) or 1,
+                        "day": "today" if dd == today else ("tomorrow" if dd == today + timedelta(days=1) else dd.isoformat()),
                         "brief_ready": bool(b) and not b.get("error"), "purpose": b.get("purpose") if not b.get("error") else None,
                         "brief_at": (datetime.fromisoformat(st) - timedelta(minutes=lead)).isoformat() if len(att) >= min_people else None})
-        v = {"meetings": out, "lead_min": lead}
+        v = {"meetings": out, "lead_min": lead, "hours": int(prof.p.get("upcoming_hours", 24))}
     except Exception as ex:
         v = {"meetings": [], "error": str(ex)[:120]}
     _today_cache.update(t=time.time(), v=v); return v
@@ -721,7 +724,7 @@ def serve(prof, port, refresh_minutes):
                 out = json.dumps(b or {}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/settings":
-                keys = ("brief_lead_min", "brief_morning_batch", "glossary", "brief_min_people")
+                keys = ("brief_lead_min", "brief_morning_batch", "glossary", "brief_min_people", "upcoming_hours")
                 out = json.dumps({k: prof.p.get(k) for k in keys}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path.startswith("/usage"):
@@ -745,7 +748,7 @@ def serve(prof, port, refresh_minutes):
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/settings":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
-                allowed = {"brief_lead_min": int, "brief_morning_batch": str, "glossary": dict, "brief_min_people": int}
+                allowed = {"brief_lead_min": int, "brief_morning_batch": str, "glossary": dict, "brief_min_people": int, "upcoming_hours": int}
                 for k, t in allowed.items():
                     if k in body and (body[k] is None or isinstance(body[k], t)): prof.p[k] = body[k]
                 pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
