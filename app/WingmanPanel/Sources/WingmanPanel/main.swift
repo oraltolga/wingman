@@ -225,9 +225,9 @@ struct IslandView: View {
     InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
       let me = Unmanaged<App>.fromOpaque(ud!).takeUnretainedValue(); DispatchQueue.main.async { me.toggle() }; return noErr
     }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-    // ⌥Space is used by other apps (e.g. Gemini). Try free combos in order.
-    let combos: [(UInt32, UInt32, String)] = [(UInt32(kVK_Space), UInt32(controlKey | optionKey), "⌃⌥Space"),
-                                             (UInt32(kVK_ANSI_W), UInt32(controlKey | optionKey), "⌃⌥W")]
+    // Wingman owns ⌥Space. If another app registered it first, fall back to ⌃⌥Space.
+    let combos: [(UInt32, UInt32, String)] = [(UInt32(kVK_Space), UInt32(optionKey), "⌥Space"),
+                                             (UInt32(kVK_Space), UInt32(controlKey | optionKey), "⌃⌥Space")]
     for (i, c) in combos.enumerated() {
       let id = EventHotKeyID(signature: OSType(0x57494E47), id: UInt32(i + 1))
       if RegisterEventHotKey(c.0, c.1, id, GetApplicationEventTarget(), 0, &hk) == noErr { hotkeyLabel = c.2; break }
