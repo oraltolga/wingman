@@ -8,11 +8,11 @@ import FluidAudio
 // No audio is stored.
 
 struct ListenConfig: Decodable {
-  var store: String; var vocabulary_file: String?
+  var store: String; var vocabulary_file: String?; var user_name: String?
   static func load() -> ListenConfig {
     let p = ("~/.config/wingman/listen.json" as NSString).expandingTildeInPath
     if let d = FileManager.default.contents(atPath: p), let c = try? JSONDecoder().decode(ListenConfig.self, from: d) { return c }
-    return ListenConfig(store: "~/Library/Application Support/Wingman/default", vocabulary_file: nil)
+    return ListenConfig(store: "~/Library/Application Support/Wingman/default", vocabulary_file: nil, user_name: nil)
   }
 }
 struct VocabFile: Decodable { struct Fix: Decodable { let from: String; let to: String }; let vocab: [String]; let fixes: [Fix] }
@@ -49,7 +49,7 @@ actor Transcriber {
     var ds = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
     let r = try await asr.transcribe(s, decoderState: &ds)
     var t = r.text
-    for f in fixes { t = t.replacingOccurrences(of: "\\b" + f.from + "\\b", with: f.to, options: [.regularExpression, .caseInsensitive]) }
+    for f in fixes { t = t.replacingOccurrences(of: "\\b(?:" + f.from + ")\\b", with: f.to, options: [.regularExpression, .caseInsensitive]) }
     return (t, r.text)
   }
 }
@@ -80,7 +80,7 @@ final class Segmenter {
       state = r.state
       if inSpeech { seg += c } else { pre = Array((pre + c).suffix(4800)) }
       if let ev = r.event {
-        if ev.kind == .speechStart && !inSpeech { inSpeech = true; segStart = max(0, clock - 0.556); seg = pre + c }
+        if ev.kind == .speechStart && !inSpeech { inSpeech = true; segStart = max(0, clock - 0.556); seg = pre }   // pre already ends with this chunk
         else if ev.kind == .speechEnd && inSpeech { inSpeech = false; await emit() }
       }
       if inSpeech && Double(seg.count) / 16000 > 8 { await emit(); segStart = clock }
@@ -149,6 +149,7 @@ final class SystemTap {
   var me: Segmenter?; var others: Segmenter?; var out: FileHandle?; var outPath = ""
   var running = false; var status = "idle"; var recentOthers: [(Date, Set<String>)] = []
   var onStatus: ((String) -> Void)?
+  var onLine: ((String, String) -> Void)?
   private var cfgObserver: NSObjectProtocol?
 
   func start() async {
@@ -200,6 +201,7 @@ final class SystemTap {
     commit(l, text)
   }
   private func commit(_ l: [String: Any], _ text: String) {
+    onLine?(l["speaker"] as? String ?? "", text)
     if let d = try? JSONSerialization.data(withJSONObject: l, options: [.sortedKeys]) { out?.write(d + "\n".data(using: .utf8)!) }
     set("listening · last: \(l["speaker"] ?? "") \(String(text.prefix(40)))")
   }

@@ -352,7 +352,24 @@ DEPTH = {
   "deep": "\nFORMAT OVERRIDE: 5-8 bullets. Include the key evidence (short quotes), dates, who decided what, and open questions. Cite [S#] on every bullet.",
 }
 _cache = {}
-def answer(ix, q, depth="brief"):
+def live_tail(prof, minutes=5, max_chars=4000):
+    d = os.path.join(prof.store, "live")
+    if not os.path.isdir(d): return ""
+    fs = sorted(f for f in os.listdir(d) if f.endswith(".jsonl"))
+    if not fs: return ""
+    p = os.path.join(d, fs[-1])
+    if time.time() - os.path.getmtime(p) > minutes * 60: return ""
+    cut = datetime.now(timezone.utc) - timedelta(minutes=minutes); out = []
+    for line in open(p):
+        try: x = json.loads(line)
+        except Exception: continue
+        try:
+            if datetime.fromisoformat(x["ts"].replace("Z", "+00:00")) < cut: continue
+        except Exception: pass
+        out.append(("Tolga" if x.get("speaker") == "me" else "Them") + ": " + x.get("text", ""))
+    return "\n".join(out)[-max_chars:]
+
+def answer(ix, q, depth="brief", live=False):
     key = q.strip().lower()
     if key in _cache and time.time() - _cache[key][4] < 600:
         pq, srcs, found, t_ret, _ = _cache[key]; t_ret = 0.0
@@ -363,8 +380,10 @@ def answer(ix, q, depth="brief"):
         pass
     note = "" if found else "NOTE: no source matched all filters; these are the closest items.\n"
     ctx = "\n\n".join(f'[S{n + 1}] {x["source"].upper()} · {x["title"]} · {x["date"]}\n{x["text"][:1100]}' for n, x in enumerate(srcs))
+    tail = live_tail(ix.prof) if live else ""
+    live_block = (f"LIVE MEETING, last minutes (Them = other participants):\n{tail}\n\nThe question was asked in this live meeting. Answer as {ix.prof.user} would say it, using the sources and the meeting context.\n\n" if tail else "")
     window = f'WINDOW USED: {pq.get("after")} to {pq.get("before")}\n' if pq.get("after") or pq.get("before") else ""
-    stream = llm(ix.prof, ix.prof.deep_model if depth == "deep" else ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
+    stream = llm(ix.prof, ix.prof.deep_model if depth == "deep" else ix.prof.answer_model, ANSWER.format(user=ix.prof.user) + DEPTH.get(depth, "").format(user=ix.prof.user), f'{live_block}INTENT: {pq.get("intent")}\n{window}{note}QUESTION: {q}\n\nSOURCES:\n{ctx}', stream=True)
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
@@ -391,9 +410,9 @@ def serve(prof, port, refresh_minutes):
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path != "/ask": self.send_error(404); return
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
-            q = body.get("q", "").strip(); depth = body.get("depth", "brief")
+            q = body.get("q", "").strip(); depth = body.get("depth", "brief"); live = bool(body.get("live"))
             if not q: self.send_error(400); return
-            t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q, depth)
+            t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q, depth, live)
             self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Cache-Control", "no-cache"); self.end_headers()
             first = None
             for ch in stream:

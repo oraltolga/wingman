@@ -15,6 +15,8 @@ struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; l
   @Published var status = "Ask anything about your meetings, Slack, Jira, GitLab"
   @Published var busy = false
   @Published var depth = "brief"
+  @Published var live = false
+  @Published var askedBanner = ""
   var asked = ""
   var firstWordAt: Double? = nil
   var task: Task<Void, Never>?
@@ -28,7 +30,7 @@ struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; l
     task = Task {
       var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ask")!)
       req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "depth": depth]); req.timeoutInterval = 120
+      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "depth": depth, "live": live]); req.timeoutInterval = 120
       do {
         let (bytes, _) = try await URLSession.shared.bytes(for: req)
         var buf = Data(); var inFooter = false; var footer = Data()
@@ -67,10 +69,10 @@ struct IslandView: View {
     VStack(spacing: 8) {
       HStack(spacing: 10) {
         Circle().fill(m.busy ? Color(red: 0.15, green: 0.65, blue: 0.27) : c3).frame(width: 6, height: 6)
-        Text("Wingman").foregroundColor(c1).font(.system(size: 12.5, weight: .medium))
+        Text(m.askedBanner.isEmpty ? "Wingman" : m.askedBanner).foregroundColor(m.askedBanner.isEmpty ? c1 : Color(red: 0.15, green: 0.65, blue: 0.27)).font(.system(size: 12.5, weight: .medium))
         TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
           .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
-          .onSubmit { m.ask() }
+          .onSubmit { m.askedBanner = ""; m.ask() }
         Text("⌥Space · esc").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
       }
       .padding(.horizontal, 14).frame(width: 740, height: 38)
@@ -131,9 +133,21 @@ struct IslandView: View {
   let listener = Listener()
   let listenItem = NSMenuItem(title: "Start listening", action: nil, keyEquivalent: "")
   let listenStatus = NSMenuItem(title: "Listen: idle", action: nil, keyEquivalent: "")
+  var lastTrigger = Date.distantPast
+  let userName: String = (ListenConfig.load().user_name ?? "").lowercased()
+  // Push trigger 1: someone in the meeting asks the user by name -> open the panel with the question and a "Say it" answer.
+  func onMeetingLine(_ speaker: String, _ text: String) {
+    guard speaker == "others", !userName.isEmpty else { return }
+    let t = text.lowercased()
+    guard t.contains(userName), t.contains("?") || t.hasPrefix(userName) else { return }
+    guard Date().timeIntervalSince(lastTrigger) > 20 else { return }
+    lastTrigger = Date()
+    m.question = text; m.depth = "say"; m.live = true; m.askedBanner = "You were asked"
+    show(); m.ask()
+  }
   @objc func toggleListen() {
-    if listener.running { listener.stop(); listenItem.title = "Start listening" }
-    else { listenItem.title = "Stop listening"; Task { await listener.start() } }
+    if listener.running { listener.stop(); listenItem.title = "Start listening"; m.live = false }
+    else { listenItem.title = "Stop listening"; m.live = true; Task { await listener.start() } }
   }
 
   func setupStatusItem() {
@@ -149,6 +163,7 @@ struct IslandView: View {
     NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { self.rebuildScreenMenu() } }
     listenItem.action = #selector(toggleListen); listenItem.target = self
     listener.onStatus = { [weak self] s in DispatchQueue.main.async { self?.listenStatus.title = "Listen: " + s } }
+    listener.onLine = { [weak self] sp, tx in DispatchQueue.main.async { self?.onMeetingLine(sp, tx) } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     menu.addItem(.separator()); menu.addItem(healthItem)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
@@ -183,7 +198,7 @@ struct IslandView: View {
     registerHotKey()
     setupStatusItem()
     let args = CommandLine.arguments
-    if args.contains("--listen") { listenItem.title = "Stop listening"; Task { await listener.start() } }
+    if args.contains("--listen") { listenItem.title = "Stop listening"; m.live = true; Task { await listener.start() } }
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
       show(); m.question = args[i + 1]
       if let j = args.firstIndex(of: "--depth"), j + 1 < args.count { m.depth = args[j + 1] }
