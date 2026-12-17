@@ -44,6 +44,8 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   var nextAnswer = ""; var nextSources: [Source] = []
   @Published var log: [(String, String)] = []
   @Published var brief: Brief?; @Published var showBrief = false
+  @Published var recap: Recap?; @Published var recapping = false
+  @Published var started = ""   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
   func spring(_ r: Double = 0.38, _ d: Double = 0.82) -> Animation { reduceMotion ? .easeOut(duration: 0.18) : .spring(response: r, dampingFraction: d) }
   func doBank(_ deg: Double) {
@@ -52,6 +54,10 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { withAnimation(.spring(response: 0.45, dampingFraction: 0.6)) { self.bank = 0 } }
   }
 }
+
+struct RecapAction: Decodable, Hashable { let action: String; let due: String?; let draft: String }
+struct OtherAction: Decodable, Hashable { let who: String; let action: String }
+struct Recap: Decodable { let summary: [String]?; let decisions: [String]?; let my_actions: [RecapAction]?; let others_actions: [OtherAction]?; let questions_to_me: [String]?; let error: String? }
 
 // ---------- small pieces ----------
 let C1 = Color(red: 0.97, green: 0.97, blue: 0.97), C2 = Color(red: 0.82, green: 0.84, blue: 0.88), C3 = Color(red: 0.54, green: 0.56, blue: 0.60), C4 = Color(red: 0.38, green: 0.40, blue: 0.43)
@@ -83,7 +89,7 @@ struct IslandView: View {
   var title: String {
     switch live.phase {
     case .idle: return "Wingman"
-    case .pre: return "Next · " + (live.brief?.title ?? "meeting")
+    case .pre: return live.started.isEmpty ? "Next · " + (live.brief?.title ?? "meeting") : "Started · " + live.started
     case .listening, .ghost: return "Listening"
     case .asked: return m.asked ? "You were asked" : "Wingman"
     case .folded: return live.folded
@@ -112,7 +118,7 @@ struct IslandView: View {
       WingView(spread: live.phase == .idle || live.phase == .landed ? 0 : 0.15 + live.level * 0.85, bank: live.bank, color: C1)
         .frame(width: 26, height: 26).animation(live.reduceMotion ? nil : .interpolatingSpring(stiffness: 170, damping: 14), value: live.level)
       Text(title).font(.system(size: 13.5, weight: .medium)).foregroundColor(m.asked && live.phase == .asked ? LIVE : C1).lineLimit(1).truncationMode(.tail).frame(maxWidth: 360, alignment: .leading).fixedSize(horizontal: title.count < 44, vertical: false)
-      if live.phase == .pre, let d = live.brief?.startDate {
+      if live.phase == .pre, live.started.isEmpty, let d = live.brief?.startDate {
         TimelineView(.periodic(from: .now, by: 20)) { ctx in
           let mins = Int(d.timeIntervalSince(ctx.date) / 60)
           Text(mins > 0 ? "in \(mins) min" : "now").font(.system(size: 12.5)).foregroundColor(C3) }
@@ -147,12 +153,12 @@ struct IslandView: View {
   @ViewBuilder var hints: some View {
     switch live.phase {
     case .idle: if sheetOpen { Hint(k: "esc", l: "close") } else { Hint(k: "⌥Space", l: "open") }
-    case .pre: if live.showBrief { HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "↩", l: "start listening") } } else { Hint(k: "⌥Space", l: "brief") }
+    case .pre: if !live.started.isEmpty { HStack(spacing: 10) { Hint(k: "⌥Space", l: "listen"); Hint(k: "esc", l: "not now") } } else if live.showBrief { HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "↩", l: "start listening") } } else { Hint(k: "⌥Space", l: "brief") }
     case .listening: Hint(k: "⌥Space", l: "ask")
     case .ghost: Hint(k: "⌥Space", l: "take it")
     case .asked: HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "⌘", l: "shortcuts") }
     case .folded: Hint(k: "⌥Space", l: "expand")
-    case .landed: Hint(k: "⌥Space", l: "summary")
+    case .landed: EmptyView()
     }
   }
 
@@ -218,15 +224,33 @@ struct IslandView: View {
 
   var summary: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text(live.log.isEmpty ? "Meeting ended" : "Meeting ended · \(live.log.count) question\(live.log.count == 1 ? "" : "s") to you")
-        .font(.system(size: 16, weight: .medium)).foregroundColor(C1).padding(.bottom, 10)
-      ForEach(Array(live.log.suffix(5).enumerated()), id: \.offset) { _, e in
-        HStack { Text("“\(e.0)”").foregroundColor(C2).lineLimit(1); Spacer(); Text(String(e.1.prefix(40))).foregroundColor(C3).lineLimit(1) }
-          .font(.system(size: 13)).padding(.vertical, 9).overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1) }
+      HStack {
+        Text("Meeting ended").font(.system(size: 16, weight: .medium)).foregroundColor(C1)
+        if live.recapping { ProgressView().controlSize(.small).scaleEffect(0.6); Text("writing the recap…").font(.system(size: 12)).foregroundColor(C3) }
+        Spacer(); Hint(k: "esc", l: "close")
+      }.padding(.bottom, 10)
+      if let r = live.recap {
+        if let d = r.decisions, !d.isEmpty { section("Decisions"); ForEach(d.prefix(4), id: \.self) { row(Text($0).foregroundColor(C2)) } }
+        if let a = r.my_actions, !a.isEmpty {
+          section("Your actions")
+          ForEach(a.prefix(4), id: \.self) { x in
+            HStack(alignment: .top) {
+              VStack(alignment: .leading, spacing: 2) { Text(x.action).foregroundColor(C1); if let due = x.due, !due.isEmpty { Text(due).font(.system(size: 11.5)).foregroundColor(C3) } }
+              Spacer()
+              Button("Copy draft") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(x.draft, forType: .string) }
+                .buttonStyle(.plain).focusable(false).font(.system(size: 11.5)).foregroundColor(C2).padding(.horizontal, 8).padding(.vertical, 3)
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.10)))
+            }.font(.system(size: 13)).padding(.vertical, 7).overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1) }
+          }
+        }
+        if let o = r.others_actions, !o.isEmpty { section("Others"); ForEach(o.prefix(4), id: \.self) { x in row(Text(x.who + " ").foregroundColor(C1).fontWeight(.medium) + Text(x.action).foregroundColor(C3)) } }
       }
+      if !live.log.isEmpty { section("Asked to you"); ForEach(Array(live.log.suffix(4).enumerated()), id: \.offset) { _, e in row(Text("“\(e.0)”").foregroundColor(C2)) } }
     }
-    .padding(18).frame(width: 640, alignment: .leading)
+    .padding(18).frame(width: 660, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.06, green: 0.063, blue: 0.067)))
     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.08)))
   }
+  func section(_ t: String) -> some View { Text(t.uppercased()).font(.system(size: 10, weight: .semibold)).kerning(1.4).foregroundColor(C4).padding(.top, 10).padding(.bottom, 4) }
+  func row(_ t: Text) -> some View { t.font(.system(size: 13)).lineLimit(2).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.05)).frame(height: 1) } }
 }

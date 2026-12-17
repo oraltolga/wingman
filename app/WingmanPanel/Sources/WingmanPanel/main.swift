@@ -92,7 +92,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     m.onDone = { [weak self] in self?.afterAnswer() }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
     registerHotKey(); setupStatusItem()
-    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting(); self.refreshBrief() } }; refreshMeeting(); refreshBrief()
+    Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting(); self.refreshBrief() } }; refreshMeeting(); refreshBrief()
     let args = CommandLine.arguments
     if args.contains("--listen") { toggleListen() }
     if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
@@ -107,6 +107,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
+    case kVK_Escape where live.phase == .landed: set(.idle); hideIfIdle(); return nil
+    case kVK_Escape where live.phase == .pre && !live.started.isEmpty: live.started = ""; set(.idle); hideIfIdle(); return nil
     case kVK_Escape: if live.showBrief { withAnimation(live.spring()) { live.showBrief = false }; dismissedBrief = live.brief?.event_id; if live.phase == .pre { set(.idle); hideIfIdle() }; return nil }; close(); return nil
     case kVK_Return where live.showBrief: withAnimation(live.spring()) { live.showBrief = false }; if !listener.running { toggleListen() }; return nil
     case kVK_Tab where !live.nextQ.isEmpty && sheetOpen: askNext(); return nil
@@ -129,6 +131,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   // ----- hotkey: one key -----
   func hotkey() {
     switch live.phase {
+    case .pre where !live.started.isEmpty: live.started = ""; toggleListen()
     case .pre: withAnimation(live.spring()) { live.showBrief.toggle() }; surface(key: true)
     case .idle:
       if live.brief != nil && !m.manual && briefIsCurrent { set(.pre); withAnimation(live.spring()) { live.showBrief = true }; surface(key: true); return }
@@ -144,10 +147,24 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   }
 
   // ----- live -----
+  // auto-listen: "ask" (default) shows a "Started · ⌥Space listen" pill; "always" starts on its own; "never" does nothing
+  var listenMode: String { UserDefaults.standard.string(forKey: "listenMode") ?? "ask" }
+  var promptedFor: Set<String> = []
   func refreshMeeting() {
     URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/now")!) { d, _, _ in
-      let n = (d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["attendees"] as? Int ?? 0
-      DispatchQueue.main.async { self.meetingSize = n }
+      let j = d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+      DispatchQueue.main.async {
+        self.meetingSize = j["attendees"] as? Int ?? 0
+        guard let id = j["id"] as? String, let title = j["title"] as? String, let st = (j["start"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }),
+              self.meetingSize >= 2, !self.listener.running, self.listenMode != "never", !self.promptedFor.contains(id) else { return }
+        let since = -st.timeIntervalSinceNow
+        guard since > -60 && since < 10 * 60 else { return }       // from 1 min before to 10 min after the start
+        self.promptedFor.insert(id)
+        if self.listenMode == "always" { self.toggleListen(); return }
+        if self.live.phase == .idle || self.live.phase == .pre {
+          self.live.started = title; withAnimation(self.live.spring()) { self.live.showBrief = false }; self.set(.pre); self.live.doBank(9); self.surface(key: false)
+        }
+      }
     }.resume()
   }
   // ----- brief -----
@@ -238,9 +255,15 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   // ----- listening -----
   @objc func toggleListen() {
     if listener.running {
+      let file = (listener.outPath as NSString).lastPathComponent
       listener.stop(); listenItem.title = "Start listening"; m.live = false
-      set(.landed); surface(key: false)
-      DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if self.live.phase == .landed { self.set(.idle); self.hideIfIdle() } }
+      live.recap = nil; live.recapping = true; set(.landed); surface(key: true)
+      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/recap")!); req.httpMethod = "POST"; req.timeoutInterval = 120
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try? JSONSerialization.data(withJSONObject: ["file": file])
+      URLSession.shared.dataTask(with: req) { d, _, _ in
+        let r = d.flatMap { try? JSONDecoder().decode(Recap.self, from: $0) }
+        DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.recap = r; self.live.recapping = false } }
+      }.resume()
     } else {
       listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date(); live.showBrief = false
       set(.listening); surface(key: false)
@@ -254,13 +277,25 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     case "ghost": live.ghost = "what did we decide about the onboarding form?"; set(.ghost); surface(key: false)
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
-    case "landed": live.log = [("When is the holdout read-out planned?", "End of March"), ("What did we decide about the form?", "v2 is live")]; set(.landed); surface(key: false)
+    case "landed":
+      live.log = [("Tolga, what did you and Lena agree on for the SDR fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
+      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/recap")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      req.httpBody = try? JSONSerialization.data(withJSONObject: ["file": ProcessInfo.processInfo.environment["WINGMAN_DEMO_LIVE"] ?? ""])
+      URLSession.shared.dataTask(with: req) { d, _, _ in let r = d.flatMap { try? JSONDecoder().decode(Recap.self, from: $0) }
+        DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.recap = r; self.live.recapping = false } } }.resume()
     default: break
     }
   }
 
   // ----- menu -----
-  let screenMenu = NSMenu()
+  let screenMenu = NSMenu(); let listenModeMenu = NSMenu()
+  func rebuildListenMode() {
+    listenModeMenu.removeAllItems()
+    for (k, t) in [("ask", "Ask me (pill)"), ("always", "Start listening"), ("never", "Do nothing")] {
+      let it = NSMenuItem(title: t, action: #selector(pickListenMode(_:)), keyEquivalent: ""); it.target = self; it.representedObject = k
+      it.state = k == listenMode ? .on : .off; listenModeMenu.addItem(it) }
+  }
+  @objc func pickListenMode(_ s: NSMenuItem) { UserDefaults.standard.set(s.representedObject as? String, forKey: "listenMode"); rebuildListenMode() }
   func setupStatusItem() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let b = statusItem.button {
@@ -277,6 +312,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     listener.onLevel = { [weak self] v in DispatchQueue.main.async { self?.live.level = v } }
     listener.onSpeechStart = { [weak self] sp in DispatchQueue.main.async { self?.onSpeechStart(sp) } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
+    let lm = NSMenuItem(title: "When a meeting starts", action: nil, keyEquivalent: ""); lm.submenu = listenModeMenu; rebuildListenMode(); menu.addItem(lm)
     menu.addItem(.separator()); menu.addItem(healthItem)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)

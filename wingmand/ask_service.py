@@ -435,7 +435,8 @@ def current_meeting(prof):
                 and datetime.fromisoformat(e["start"]["dateTime"]) <= now + timedelta(minutes=5) and datetime.fromisoformat(e["end"]["dateTime"]) >= now]
         if live:
             e = live[-1]; att = [a for a in e.get("attendees", []) if not a.get("resource")]
-            v = {"title": e.get("summary", ""), "attendees": len(att) or 1, "end": e["end"]["dateTime"]}
+            v = {"title": e.get("summary", ""), "attendees": len(att) or 1, "start": e["start"]["dateTime"], "end": e["end"]["dateTime"], "id": e.get("id"),
+                 "online": bool(e.get("hangoutLink") or e.get("conferenceData") or re.search(r"zoom\.us|teams\.microsoft|meet\.google", e.get("description") or "", re.I))}
     except Exception as ex:
         v = {"error": str(ex)[:120]}
     _now_cache.update(t=time.time(), v=v); return v
@@ -567,6 +568,30 @@ def latest_brief(prof):
         if now - timedelta(hours=2) <= st <= now + timedelta(minutes=20) and (best is None or st < datetime.fromisoformat(best["start"])): best = b
     return best
 
+RECAP_SCHEMA = {"type": "object", "properties": {
+  "summary": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+  "decisions": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+  "my_actions": {"type": "array", "maxItems": 5, "items": {"type": "object", "properties": {"action": {"type": "string"}, "due": {"type": "string"}, "draft": {"type": "string"}}, "required": ["action", "draft"]}},
+  "others_actions": {"type": "array", "maxItems": 6, "items": {"type": "object", "properties": {"who": {"type": "string"}, "action": {"type": "string"}}, "required": ["who", "action"]}},
+  "questions_to_me": {"type": "array", "maxItems": 6, "items": {"type": "string"}}},
+  "required": ["summary", "decisions", "my_actions", "others_actions"]}
+RECAP = """You write the after-meeting recap for {user}. {user}'s lines are marked "{user}:", everyone else is "Them:".
+Use ONLY the transcript. Address {user} as "you". Short, concrete, simplified technical English.
+my_actions: things {user} committed to or was asked to do. Each has a ready-to-send draft message (2-4 sentences, plain, no greeting fluff).
+others_actions: things other people committed to (use names only if said in the transcript, else "Someone")."""
+def build_recap(ix, fname=None):
+    prof = ix.prof; d = os.path.join(prof.store, "live")
+    fs = sorted(f for f in os.listdir(d) if f.endswith(".jsonl")) if os.path.isdir(d) else []
+    f = fname if fname in fs else (fs[-1] if fs else None)
+    if not f: return {}
+    lines = [json.loads(l) for l in open(os.path.join(d, f)) if l.strip()]
+    if not lines: return {"file": f, "summary": [], "decisions": [], "my_actions": [], "others_actions": []}
+    txt = "\n".join((prof.user if x.get("speaker") == "me" else "Them") + ": " + x.get("text", "") for x in lines)[-60000:]
+    r = llm_struct(prof, prof.deep_model, RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
+    r["file"] = f; r["lines"] = len(lines)
+    od = os.path.join(prof.store, "recaps"); os.makedirs(od, exist_ok=True); json.dump(r, open(os.path.join(od, f.replace(".jsonl", ".json")), "w"), indent=1)
+    return r
+
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
     ix = Index(prof)
@@ -618,6 +643,11 @@ def serve(prof, port, refresh_minutes):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
                 g = body.get("meeting_id", ""); n = ix.forget(g) if re.fullmatch(r"[A-Za-z0-9_\-]+", g or "") else 0
                 out = json.dumps({"meeting_id": g, "deleted_items": n}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/recap":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                try: out = json.dumps(build_recap(ix, body.get("file"))).encode()
+                except Exception as e: out = json.dumps({"error": f"{type(e).__name__}: {str(e)[:150]}"}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/next":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
