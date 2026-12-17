@@ -60,6 +60,7 @@ final class Segmenter {
   var state: VadStreamState?; var cfg = VadSegmentationConfig.default
   var clock = 0.0; var segStart = 0.0; let t0: Date; var lastArrival = Date()
   let queue: DispatchQueue
+  var onStart: (() -> Void)?
   init(speaker: String, tr: Transcriber, t0: Date, onLine: @escaping ([String: Any]) -> Void) {
     self.speaker = speaker; self.tr = tr; self.t0 = t0; self.onLine = onLine
     queue = DispatchQueue(label: "wingman.seg.\(speaker)")
@@ -80,7 +81,7 @@ final class Segmenter {
       state = r.state
       if inSpeech { seg += c } else { pre = Array((pre + c).suffix(4800)) }
       if let ev = r.event {
-        if ev.kind == .speechStart && !inSpeech { inSpeech = true; segStart = max(0, clock - 0.556); seg = pre }   // pre already ends with this chunk
+        if ev.kind == .speechStart && !inSpeech { onStart?(); inSpeech = true; segStart = max(0, clock - 0.556); seg = pre }   // pre already ends with this chunk
         else if ev.kind == .speechEnd && inSpeech { inSpeech = false; await emit() }
       }
       if inSpeech && Double(seg.count) / 16000 > 8 { await emit(); segStart = clock }
@@ -150,6 +151,15 @@ final class SystemTap {
   var running = false; var status = "idle"; var recentOthers: [(Date, Set<String>)] = []
   var onStatus: ((String) -> Void)?
   var onLine: ((String, String) -> Void)?
+  var onLevel: ((Double) -> Void)?
+  var onSpeechStart: ((String) -> Void)?
+  private var lvMe = 0.0, lvOthers = 0.0, lastLevel = Date()
+  nonisolated func rms(_ s: [Float]) -> Double { guard !s.isEmpty else { return 0 }; var a: Float = 0; for x in s { a += x * x }; return Double(sqrt(a / Float(s.count))) }
+  func level(_ who: String, _ v: Double) {
+    if who == "me" { lvMe = v } else { lvOthers = v }
+    guard Date().timeIntervalSince(lastLevel) > 0.08 else { return }; lastLevel = Date()
+    onLevel?(min(1, max(lvMe, lvOthers) * 9))
+  }
   private var cfgObserver: NSObjectProtocol?
 
   func start() async {
@@ -165,15 +175,16 @@ final class SystemTap {
     let t0 = Date()
     me = Segmenter(speaker: "me", tr: tr, t0: t0) { [weak self] l in DispatchQueue.main.async { self?.write(l) } }
     others = Segmenter(speaker: "others", tr: tr, t0: t0) { [weak self] l in DispatchQueue.main.async { self?.write(l) } }
+    me?.onStart = { [weak self] in DispatchQueue.main.async { self?.onSpeechStart?("me") } }
     do { try startMic() } catch { set("mic failed: \(error.localizedDescription)") }
-    do { try tap.start { [weak self] b in guard let self else { return }; let s = self.sysConv.convert(b); self.others?.feed(s) } }
+    do { try tap.start { [weak self] b in guard let self else { return }; let s = self.sysConv.convert(b); self.others?.feed(s); let v = self.rms(s); DispatchQueue.main.async { self.level("others", v) } } }
     catch { set("system audio failed: \(error.localizedDescription)") }
     running = true; set("listening")
   }
   func startMic() throws {
     engine.stop(); engine = AVAudioEngine()
     let input = engine.inputNode; let fmt = input.outputFormat(forBus: 0)
-    input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] b, _ in guard let self else { return }; let s = self.micConv.convert(b); self.me?.feed(s) }
+    input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] b, _ in guard let self else { return }; let s = self.micConv.convert(b); self.me?.feed(s); let v = self.rms(s); DispatchQueue.main.async { self.level("me", v) } }
     try engine.start()
     if let o = cfgObserver { NotificationCenter.default.removeObserver(o) }
     // AirPods / laptop mic / headset switch -> rebuild the mic path

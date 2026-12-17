@@ -2,154 +2,233 @@ import AppKit
 import SwiftUI
 import Carbon.HIToolbox
 
-// Wingman panel: Option+Space opens a floating Island (hidden from screen share).
-// Type a question, Enter -> answer streams from the local Ask service (127.0.0.1).
-
-struct Source: Identifiable, Decodable { let n: Int; let source: String; let title: String; let date: String; let url: String?; var id: Int { n } }
-struct Footer: Decodable { let sources: [Source]; let t_first_word_s: Double?; let t_total_s: Double? }
+struct Source: Identifiable, Decodable { let n: Int; let source: String; let title: String; let date: String; let url: String?; var id: String { "\(n)-\(title)" } }
+struct Footer: Decodable { let t_first_word_s: Double?; let t_total_s: Double? }
+struct Head: Decodable { let sources: [Source] }
 
 @MainActor final class Model: ObservableObject {
-  @Published var question = ""
-  @Published var answer = ""
-  @Published var sources: [Source] = []
-  @Published var status = "Ask anything about your meetings, Slack, Jira, GitLab"
-  @Published var busy = false
-  @Published var depth = "brief"
-  @Published var live = false
-  @Published var askedBanner = ""
-  var asked = ""
-  var firstWordAt: Double? = nil
-  var task: Task<Void, Never>?
+  @Published var question = ""; @Published var answer = ""; @Published var sources: [Source] = []
+  @Published var status = ""; @Published var busy = false; @Published var depth = "brief"
+  @Published var asked = false; @Published var manual = false
+  var live = false; var task: Task<Void, Never>?; var onDone: (() -> Void)?
   let port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
-
-  func ask(onDone: ((Double?, Double?) -> Void)? = nil) {
+  func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(answer, forType: .string); status = "copied" }
+  func show(_ q: String, _ a: String, _ s: [Source]) { task?.cancel(); question = q; answer = a; busy = false; withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { sources = Array(s.prefix(6)) }; status = "prefetched · instant" }
+  func ask() {
     let q = question.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return }
-    if q != asked { depth = depth == "brief" ? "brief" : depth }; asked = q
-    task?.cancel(); answer = ""; sources = []; busy = true; status = "Searching…"; firstWordAt = nil
-    let t0 = CACurrentMediaTime()
+    task?.cancel(); answer = ""; busy = true; status = "searching…"; let t0 = CACurrentMediaTime()
+    withAnimation(.easeOut(duration: 0.12)) { sources = [] }
     task = Task {
-      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ask")!)
-      req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "depth": depth, "live": live]); req.timeoutInterval = 120
+      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/ask")!); req.httpMethod = "POST"
+      req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.timeoutInterval = 120
+      req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "depth": depth, "live": live])
       do {
         let (bytes, _) = try await URLSession.shared.bytes(for: req)
-        var buf = Data(); var inFooter = false; var footer = Data()
+        var buf = Data(); var head = Data(); var mode = 0  // 0 before header, 1 in header, 2 text, 3 footer
+        var footer = Data(); var firstAt: Double?
         for try await b in bytes {
-          if b == 0x1e { inFooter = true; continue }
-          if inFooter { footer.append(b); continue }
-          buf.append(b)
-          if let s = String(data: buf, encoding: .utf8) {
-            if firstWordAt == nil && !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstWordAt = CACurrentMediaTime() - t0 }
-            answer += s; buf.removeAll()
-            if answer.hasPrefix("- ") { answer = "• " + answer.dropFirst(2) }
-            answer = answer.replacingOccurrences(of: "\n- ", with: "\n• ")
-          }
+          if Task.isCancelled { return }
+          if b == 0x1d { mode = (mode == 1) ? 2 : 1
+            if mode == 2, let h = try? JSONDecoder().decode(Head.self, from: head) {
+              status = String(format: "sources %.1fs", CACurrentMediaTime() - t0)
+              for (i, s) in h.sources.prefix(6).enumerated() {
+                try? await Task.sleep(nanoseconds: i == 0 ? 0 : 70_000_000)
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { sources.append(s) } } }
+            continue }
+          if b == 0x1e { mode = 3; continue }
+          switch mode { case 1: head.append(b); case 3: footer.append(b)
+          default:
+            buf.append(b)
+            if let s = String(data: buf, encoding: .utf8) {
+              if firstAt == nil && !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstAt = CACurrentMediaTime() - t0 }
+              answer += s; buf.removeAll()
+              if answer.hasPrefix("- ") { answer = "• " + answer.dropFirst(2) }
+              answer = answer.replacingOccurrences(of: "\n- ", with: "\n• ") } }
         }
-        answer = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-          .replacingOccurrences(of: "\n- ", with: "\n• ").replacingOccurrences(of: "^- ", with: "• ", options: .regularExpression)
-        if let f = try? JSONDecoder().decode(Footer.self, from: footer) {
-          sources = f.sources
-          status = String(format: "first word %.1fs · total %.1fs · %d sources", f.t_first_word_s ?? 0, f.t_total_s ?? 0, f.sources.count)
-        } else { status = "done" }
-        busy = false; onDone?(firstWordAt, CACurrentMediaTime() - t0)
-      } catch {
-        busy = false; status = "Ask service not reachable on 127.0.0.1:\(port)"; onDone?(nil, nil)
-      }
+        answer = answer.trimmingCharacters(in: .whitespacesAndNewlines); busy = false
+        let f = try? JSONDecoder().decode(Footer.self, from: footer)
+        status = String(format: "sources · first words %.1fs · total %.1fs", firstAt ?? f?.t_first_word_s ?? 0, CACurrentMediaTime() - t0)
+        onDone?()
+      } catch { if !Task.isCancelled { busy = false; status = "Ask service not reachable on 127.0.0.1:\(port)" } }
     }
   }
 }
 
 final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
-struct IslandView: View {
-  @ObservedObject var m: Model
-  @FocusState var focused: Bool
-  let c1 = Color(red: 0.97, green: 0.97, blue: 0.97), c2 = Color(red: 0.82, green: 0.84, blue: 0.88), c3 = Color(red: 0.54, green: 0.56, blue: 0.60)
-  var body: some View {
-    VStack(spacing: 8) {
-      HStack(spacing: 10) {
-        Circle().fill(m.busy ? Color(red: 0.15, green: 0.65, blue: 0.27) : c3).frame(width: 6, height: 6)
-        Text(m.askedBanner.isEmpty ? "Wingman" : m.askedBanner).foregroundColor(m.askedBanner.isEmpty ? c1 : Color(red: 0.15, green: 0.65, blue: 0.27)).font(.system(size: 12.5, weight: .medium))
-        TextField("", text: $m.question, prompt: Text("Ask… e.g. what did we decide about X?").foregroundColor(c3))
-          .textFieldStyle(.plain).foregroundColor(c1).font(.system(size: 13)).focused($focused)
-          .onSubmit { m.askedBanner = ""; m.ask() }
-        Text("⌥Space · esc").foregroundColor(c3).font(.system(size: 10, design: .monospaced))
-      }
-      .padding(.horizontal, 14).frame(width: 740, height: 38)
-      .background(Color.black).clipShape(RoundedRectangle(cornerRadius: 19))
-      HStack(alignment: .top, spacing: 12) {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("SOURCES").foregroundColor(c3).font(.system(size: 10, weight: .semibold)).kerning(1.4)
-          ScrollView { VStack(alignment: .leading, spacing: 6) {
-            ForEach(m.sources) { s in
-              Button(action: { if let u = s.url, let url = URL(string: u) { NSWorkspace.shared.open(url) } }) {
-                VStack(alignment: .leading, spacing: 2) {
-                  Text("S\(s.n) · \(s.source.uppercased()) · \(s.date)").foregroundColor(c3).font(.system(size: 9.5, weight: .semibold))
-                  Text(s.title).foregroundColor(c1).font(.system(size: 11.5)).lineLimit(2).multilineTextAlignment(.leading)
-                }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
-                 .background(Color(white: 0.10)).clipShape(RoundedRectangle(cornerRadius: 7))
-              }.buttonStyle(.plain)
-            }
-          } }
-        }.frame(width: 230)
-        VStack(alignment: .leading, spacing: 8) {
-          HStack(spacing: 4) {
-            ForEach([("brief", "Brief"), ("say", "Say it"), ("deep", "Deep")], id: \.0) { d in
-              Button(action: { m.depth = d.0; m.ask() }) {
-                Text(d.1).font(.system(size: 11, weight: .medium)).foregroundColor(m.depth == d.0 ? c1 : c3)
-                  .padding(.horizontal, 10).padding(.vertical, 4)
-                  .background(m.depth == d.0 ? Color(white: 0.17) : Color.clear).clipShape(RoundedRectangle(cornerRadius: 5))
-              }.buttonStyle(.plain)
-            }
-            Spacer()
-            Button(action: { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(m.answer, forType: .string); m.status = "copied" }) {
-              Text("Copy").font(.system(size: 11, weight: .medium)).foregroundColor(c2)
-                .padding(.horizontal, 10).padding(.vertical, 4).overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.08)))
-            }.buttonStyle(.plain).disabled(m.answer.isEmpty)
-          }.padding(3).background(Color(white: 0.07)).clipShape(RoundedRectangle(cornerRadius: 7))
-          ScrollView {
-            Text((try? AttributedString(markdown: m.answer, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(m.answer))
-              .foregroundColor(c1).font(.system(size: 13.5)).lineSpacing(3).textSelection(.enabled)
-              .frame(maxWidth: .infinity, alignment: .topLeading)
-          }
-          Text(m.status).foregroundColor(c3).font(.system(size: 10.5, design: .monospaced))
-        }
-        .padding(12).frame(width: 470, height: 300)       // fixed size: streaming never moves layout
-        .background(Color(white: 0.10)).clipShape(RoundedRectangle(cornerRadius: 9))
-      }
-      .padding(12).frame(width: 740, height: 324)
-      .background(Color(red: 0.06, green: 0.063, blue: 0.067)).clipShape(RoundedRectangle(cornerRadius: 14))
-    }
-    .frame(width: 760, height: 380)
-    .onAppear { focused = true }
-  }
-}
-
 @MainActor final class App: NSObject, NSApplicationDelegate {
-  let m = Model(); var panel: KeyPanel!; var hk: EventHotKeyRef?
+  let m = Model(); let live = Live(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
-  var hotkeyLabel = "none"
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
   let listener = Listener()
   let listenItem = NSMenuItem(title: "Start listening", action: nil, keyEquivalent: "")
   let listenStatus = NSMenuItem(title: "Listen: idle", action: nil, keyEquivalent: "")
-  var lastTrigger = Date.distantPast
   let userName: String = (ListenConfig.load().user_name ?? "").lowercased()
-  // Push trigger 1: someone in the meeting asks the user by name -> open the panel with the question and a "Say it" answer.
-  func onMeetingLine(_ speaker: String, _ text: String) {
-    guard speaker == "others", !userName.isEmpty else { return }
-    let t = text.lowercased()
-    guard t.contains(userName), t.contains("?") || t.hasPrefix(userName) else { return }
-    guard Date().timeIntervalSince(lastTrigger) > 20 else { return }
-    lastTrigger = Date()
-    m.question = text; m.depth = "say"; m.live = true; m.askedBanner = "You were asked"
-    show(); m.ask()
+  var meetingSize = 0; var lastTrigger = Date.distantPast; var lastQuestionAt = Date.distantPast; var ghostTimer: Timer?
+
+  // ----- window -----
+  var screenChoice: String { get { UserDefaults.standard.string(forKey: "screen") ?? "mouse" } set { UserDefaults.standard.set(newValue, forKey: "screen") } }
+  func targetScreen() -> NSScreen {
+    if screenChoice != "mouse", let s = NSScreen.screens.first(where: { $0.localizedName == screenChoice }) { return s }
+    let p = NSEvent.mouseLocation
+    return NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
   }
-  @objc func toggleListen() {
-    if listener.running { listener.stop(); listenItem.title = "Start listening"; m.live = false }
-    else { listenItem.title = "Stop listening"; m.live = true; Task { await listener.start() } }
+  func place() { let f = targetScreen().visibleFrame; panel.setFrameOrigin(NSPoint(x: f.midX - 400, y: f.maxY - 520 - 6)) }
+  func surface(key: Bool) {
+    if !panel.isVisible { place(); panel.alphaValue = 1 }
+    if key { panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) } else { panel.orderFrontRegardless() }
+  }
+  func hideIfIdle() { if live.phase == .idle { panel.orderOut(nil) } }
+
+  func applicationDidFinishLaunching(_ n: Notification) {
+    let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 800, height: 520), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .statusBar
+    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+    p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
+    p.hidesOnDeactivate = false
+    p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) }))
+    panel = p
+    m.onDone = { [weak self] in self?.afterAnswer() }
+    NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
+    registerHotKey(); setupStatusItem()
+    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting() } }; refreshMeeting()
+    let args = CommandLine.arguments
+    if args.contains("--listen") { toggleListen() }
+    if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
+      m.manual = true; surface(key: true); m.question = args[i + 1]; m.ask()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 12) { print("SELFTEST " + self.m.status + " · sources \(self.m.sources.count) · chars \(self.m.answer.count)"); fflush(stdout); NSApp.terminate(nil) }
+    }
+    if let i = args.firstIndex(of: "--demo-phase"), i + 1 < args.count { demo(args[i + 1]) }
   }
 
+  // ----- keys -----
+  func key(_ e: NSEvent) -> NSEvent? {
+    if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
+    let cmd = e.modifierFlags.contains(.command)
+    switch Int(e.keyCode) {
+    case kVK_Escape: close(); return nil
+    case kVK_Tab where !live.nextQ.isEmpty && sheetOpen: askNext(); return nil
+    case kVK_ANSI_1 where cmd: m.depth = "brief"; m.ask(); return nil
+    case kVK_ANSI_2 where cmd: m.depth = "say"; m.ask(); return nil
+    case kVK_ANSI_3 where cmd, kVK_ANSI_D where cmd: m.depth = "deep"; m.ask(); return nil
+    case kVK_ANSI_C where cmd && sheetOpen && (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectedRange().length ?? 0 == 0: m.copy(); return nil
+    case kVK_UpArrow where cmd: feedback(true); return nil
+    case kVK_DownArrow where cmd: feedback(false); return nil
+    default: return e
+    }
+  }
+  var sheetOpen: Bool { live.phase == .asked || m.manual }
+  func close() {
+    m.manual = false
+    if listener.running { set(.listening) } else { set(.idle); m.question = ""; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.hideIfIdle() } }
+  }
+  func set(_ p: Phase) { withAnimation(live.spring()) { live.phase = p } }
+
+  // ----- hotkey: one key -----
+  func hotkey() {
+    switch live.phase {
+    case .idle:
+      if panel.isVisible && m.manual { close() } else { m.manual = true; m.asked = false; m.question = ""; m.answer = ""; m.sources = []; surface(key: true) }
+    case .listening: m.manual = true; m.asked = false; m.question = ""; m.answer = ""; m.sources = []; set(.idle); surface(key: true)
+    case .ghost: takeGhost()
+    case .asked: surface(key: true)
+    case .folded: set(.asked); surface(key: true)
+    case .landed: set(.idle); m.manual = false; hideIfIdle()
+    }
+    let ps = NSScreen.screens.first(where: { NSMouseInRect(NSPoint(x: panel.frame.midX, y: panel.frame.maxY - 30), $0.frame, false) })
+    if screenChoice == "mouse" && ps != targetScreen() { place() }
+  }
+
+  // ----- live -----
+  func refreshMeeting() {
+    URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/now")!) { d, _, _ in
+      let n = (d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?["attendees"] as? Int ?? 0
+      DispatchQueue.main.async { self.meetingSize = n }
+    }.resume()
+  }
+  func askedScore(_ text: String) -> Double {
+    let t = " " + text.lowercased() + " "
+    let qWords = ["what", "when", "how", "why", "who", "where", "which", "can", "could", "would", "will", "do", "does", "did", "is", "are", "should"]
+    let first = t.split(separator: " ").first.map(String.init) ?? ""
+    let question = t.contains("?") || qWords.contains(first)
+    guard question else { return 0 }
+    var s = 0.3
+    if !userName.isEmpty && t.contains(userName) { s += 0.6 }
+    if [" you ", " your ", " you?", "can you", "could you", "do you"].contains(where: { t.contains($0) }) { s += 0.2 }
+    if meetingSize > 0 && meetingSize <= 3 { s += 0.3 }
+    return s
+  }
+  func onMeetingLine(_ speaker: String, _ text: String) {
+    guard speaker == "others", live.phase != .asked || Date().timeIntervalSince(lastTrigger) > 25 else { return }
+    let s = askedScore(text)
+    if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 20 {
+      lastTrigger = Date(); live.doBank(14)
+      m.question = text; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false
+      set(.asked); surface(key: false); m.ask()
+    } else if s >= 0.5, live.phase == .listening {
+      live.doBank(9); withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
+      ghostTimer?.invalidate(); ghostTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
+    }
+  }
+  func takeGhost() { ghostTimer?.invalidate(); m.question = live.ghost; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false; set(.asked); surface(key: true); m.ask() }
+  func onSpeechStart(_ speaker: String) {
+    guard speaker == "me", live.phase == .asked, m.asked, !m.answer.isEmpty, !m.manual else { return }
+    let firstLine = m.answer.replacingOccurrences(of: "• ", with: "").components(separatedBy: CharacterSet(charactersIn: ".\n")).first ?? ""
+    live.folded = "“" + String(firstLine.prefix(64)) + "”"; set(.folded)
+  }
+  func afterAnswer() {
+    if m.asked { live.log.append((m.question, m.answer)) }
+    guard m.live || m.asked else { return }
+    let q = m.question, a = m.answer
+    live.nextQ = ""; live.nextReady = false
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/next")!); req.httpMethod = "POST"; req.timeoutInterval = 60
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try? JSONSerialization.data(withJSONObject: ["q": q, "answer": a])
+    withAnimation(live.spring()) { live.nextQ = "thinking of the next question…" }
+    URLSession.shared.dataTask(with: req) { d, _, _ in
+      guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let nq = j["question"] as? String, !nq.isEmpty else { return }
+      let srcs = (try? JSONDecoder().decode([Source].self, from: JSONSerialization.data(withJSONObject: j["sources"] ?? []))) ?? []
+      DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.nextQ = nq; self.live.nextReady = true }; self.live.nextAnswer = (j["answer"] as? String) ?? ""; self.live.nextSources = srcs }
+    }.resume()
+  }
+  func askNext() {
+    guard !live.nextQ.isEmpty else { return }
+    if live.nextReady { m.show(live.nextQ, live.nextAnswer, live.nextSources); let q = live.nextQ; live.nextQ = ""; m.question = q; afterAnswer() }
+    else { m.question = live.nextQ; live.nextQ = ""; m.ask() }
+  }
+  func feedback(_ up: Bool) {
+    let dir = (ListenConfig.load().store as NSString).expandingTildeInPath + "/feedback.jsonl"
+    let rec: [String: Any] = ["ts": ISO8601DateFormatter().string(from: Date()), "q": m.question, "answer": m.answer, "depth": m.depth, "helpful": up, "asked": m.asked]
+    if let d = try? JSONSerialization.data(withJSONObject: rec) {
+      if !FileManager.default.fileExists(atPath: dir) { FileManager.default.createFile(atPath: dir, contents: nil) }
+      if let h = FileHandle(forWritingAtPath: dir) { h.seekToEndOfFile(); h.write(d + "\n".data(using: .utf8)!); h.closeFile() } }
+    m.status = up ? "helpful · saved" : "not helpful · saved"
+  }
+
+  // ----- listening -----
+  @objc func toggleListen() {
+    if listener.running {
+      listener.stop(); listenItem.title = "Start listening"; m.live = false
+      set(.landed); surface(key: false)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if self.live.phase == .landed { self.set(.idle); self.hideIfIdle() } }
+    } else {
+      listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date()
+      set(.listening); surface(key: false)
+      Task { await listener.start() }
+    }
+  }
+  func demo(_ p: String) {   // dev: show a phase for screenshots
+    live.startedAt = Date()
+    switch p {
+    case "listening": set(.listening); surface(key: false)
+    case "ghost": live.ghost = "what did we decide about the onboarding form?"; set(.ghost); surface(key: false)
+    case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
+    case "landed": live.log = [("When is the holdout read-out planned?", "End of March"), ("What did we decide about the form?", "v2 is live")]; set(.landed); surface(key: false)
+    default: break
+    }
+  }
+
+  // ----- menu -----
+  let screenMenu = NSMenu()
   func setupStatusItem() {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     if let b = statusItem.button {
@@ -157,114 +236,49 @@ struct IslandView: View {
       img?.size = NSSize(width: 18, height: 18); img?.isTemplate = true; b.image = img; b.toolTip = "Wingman (\(hotkeyLabel))"
     }
     let menu = NSMenu()
-    let open = NSMenuItem(title: "Open Wingman  (\(hotkeyLabel))", action: #selector(menuOpen), keyEquivalent: ""); open.target = self
-    menu.addItem(open)
+    let open = NSMenuItem(title: "Open Wingman  (\(hotkeyLabel))", action: #selector(menuOpen), keyEquivalent: ""); open.target = self; menu.addItem(open)
     let scr = NSMenuItem(title: "Show on", action: nil, keyEquivalent: ""); scr.submenu = screenMenu; rebuildScreenMenu(); menu.addItem(scr)
     NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { self.rebuildScreenMenu() } }
     listenItem.action = #selector(toggleListen); listenItem.target = self
     listener.onStatus = { [weak self] s in DispatchQueue.main.async { self?.listenStatus.title = "Listen: " + s } }
     listener.onLine = { [weak self] sp, tx in DispatchQueue.main.async { self?.onMeetingLine(sp, tx) } }
+    listener.onLevel = { [weak self] v in DispatchQueue.main.async { self?.live.level = v } }
+    listener.onSpeechStart = { [weak self] sp in DispatchQueue.main.async { self?.onSpeechStart(sp) } }
     menu.addItem(.separator()); menu.addItem(listenItem); menu.addItem(listenStatus)
     menu.addItem(.separator()); menu.addItem(healthItem)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)
     statusItem.menu = menu
-    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshHealth() } }
-    refreshHealth()
+    Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in MainActor.assumeIsolated { self.refreshHealth() } }; refreshHealth()
   }
-  @objc func menuOpen() { show() }
-  @objc func menuQuit() { NSApp.terminate(nil) }
-  func refreshHealth() {
-    let url = URL(string: "http://127.0.0.1:\(m.port)/health")!
-    URLSession.shared.dataTask(with: url) { data, _, _ in
-      var title = "Ask service: not reachable"
-      if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = j["items"] as? Int {
-        let errs = (j["errors"] as? [String: Any])?.count ?? 0
-        title = "Ask service: \(n) items" + (errs > 0 ? " · \(errs) source error(s)" : " · ok")
-      }
-      DispatchQueue.main.async { self.healthItem.title = title }
-    }.resume()
-  }
-  func applicationDidFinishLaunching(_ n: Notification) {
-    let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 760, height: 380), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .statusBar
-    p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
-    p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none; p.hidesOnDeactivate = false
-    p.contentView = NSHostingView(rootView: IslandView(m: m))
-    panel = p
-    NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-      if e.keyCode == UInt16(kVK_Escape) { self?.hide(); return nil }
-      return e }
-    registerHotKey()
-    setupStatusItem()
-    let args = CommandLine.arguments
-    if args.contains("--listen") { listenItem.title = "Stop listening"; m.live = true; Task { await listener.start() } }
-    if let i = args.firstIndex(of: "--selftest-ask"), i + 1 < args.count {
-      show(); m.question = args[i + 1]
-      if let j = args.firstIndex(of: "--depth"), j + 1 < args.count { m.depth = args[j + 1] }
-      m.ask { first, total in
-        let r: [String: Any] = ["first_word_s": first ?? -1, "total_s": total ?? -1, "answer_chars": self.m.answer.count, "sources": self.m.sources.count,
-                                "sharing_state_none": self.panel.sharingType == .none, "frame": NSStringFromRect(self.panel.frame), "wid": self.panel.windowNumber, "status": self.m.status]
-        print("SELFTEST " + String(data: try! JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]), encoding: .utf8)!); fflush(stdout)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { NSApp.terminate(nil) }
-      }
-    }
-  }
-  // Screen choice: "mouse" (default) = the screen under the cursor, or a pinned screen by name.
-  var screenChoice: String { get { UserDefaults.standard.string(forKey: "screen") ?? "mouse" } set { UserDefaults.standard.set(newValue, forKey: "screen") } }
-  func targetScreen() -> NSScreen {
-    if screenChoice != "mouse", let s = NSScreen.screens.first(where: { $0.localizedName == screenChoice }) { return s }
-    let p = NSEvent.mouseLocation
-    return NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens[0]
-  }
-  func place() {
-    let f = targetScreen().visibleFrame
-    panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - panel.frame.height - 10))
-  }
-  let screenMenu = NSMenu()
   func rebuildScreenMenu() {
     screenMenu.removeAllItems()
-    let opts = [("mouse", "Follow mouse")] + NSScreen.screens.map { ($0.localizedName, $0.localizedName) }
-    for (key, title) in opts {
+    for (key, title) in [("mouse", "Follow mouse")] + NSScreen.screens.map({ ($0.localizedName, $0.localizedName) }) {
       let it = NSMenuItem(title: title, action: #selector(pickScreen(_:)), keyEquivalent: ""); it.target = self
       it.representedObject = key; it.state = (key == screenChoice) ? .on : .off; screenMenu.addItem(it)
     }
   }
   @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
-  @objc func nextScreen() {
-    let ss = NSScreen.screens; guard ss.count > 1 else { return }
-    let cur = ss.firstIndex(where: { NSMouseInRect(NSPoint(x: panel.frame.midX, y: panel.frame.midY), $0.frame, false) }) ?? 0
-    let f = ss[(cur + 1) % ss.count].visibleFrame
-    panel.setFrameOrigin(NSPoint(x: f.midX - panel.frame.width / 2, y: f.maxY - panel.frame.height - 10))
-  }
-  func show() {
-    place(); panel.alphaValue = 0; panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-    NSAnimationContext.runAnimationGroup { $0.duration = 0.12; panel.animator().alphaValue = 1 }
-  }
-  func hide() {
-    NSAnimationContext.runAnimationGroup({ $0.duration = 0.12; panel.animator().alphaValue = 0 }, completionHandler: { MainActor.assumeIsolated { self.panel.orderOut(nil) } })
-  }
-  // One key: open where the mouse is; if open on another screen, move it there; otherwise close.
-  func toggle() {
-    let open = panel.isVisible && panel.alphaValue > 0.5
-    if !open { show(); return }
-    let mouseScreen = targetScreen()
-    let panelScreen = NSScreen.screens.first(where: { NSMouseInRect(NSPoint(x: panel.frame.midX, y: panel.frame.midY), $0.frame, false) })
-    if screenChoice == "mouse" && panelScreen != mouseScreen { place(); panel.makeKeyAndOrderFront(nil) } else { hide() }
+  @objc func menuOpen() { hotkey() }
+  @objc func menuQuit() { NSApp.terminate(nil) }
+  func refreshHealth() {
+    URLSession.shared.dataTask(with: URL(string: "http://127.0.0.1:\(m.port)/health")!) { data, _, _ in
+      var title = "Ask service: not reachable"
+      if let d = data, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = j["items"] as? Int {
+        let errs = (j["errors"] as? [String: Any])?.count ?? 0; title = "Ask service: \(n) items" + (errs > 0 ? " · \(errs) source error(s)" : " · ok") }
+      DispatchQueue.main.async { self.healthItem.title = title }
+    }.resume()
   }
   func registerHotKey() {
     var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
     InstallEventHandler(GetApplicationEventTarget(), { _, _, ud in
-      let me = Unmanaged<App>.fromOpaque(ud!).takeUnretainedValue(); DispatchQueue.main.async { me.toggle() }; return noErr
+      let me = Unmanaged<App>.fromOpaque(ud!).takeUnretainedValue(); DispatchQueue.main.async { me.hotkey() }; return noErr
     }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-    // Wingman owns ⌥Space. If another app registered it first, fall back to ⌃⌥Space.
-    let combos: [(UInt32, UInt32, String)] = [(UInt32(kVK_Space), UInt32(optionKey), "⌥Space"),
-                                             (UInt32(kVK_Space), UInt32(controlKey | optionKey), "⌃⌥Space")]
-    for (i, c) in combos.enumerated() {
+    // Wingman owns ⌥Space; fall back to ⌃⌥Space if taken.
+    for (i, c) in [(UInt32(kVK_Space), UInt32(optionKey), "⌥Space"), (UInt32(kVK_Space), UInt32(controlKey | optionKey), "⌃⌥Space")].enumerated() {
       let id = EventHotKeyID(signature: OSType(0x57494E47), id: UInt32(i + 1))
       if RegisterEventHotKey(c.0, c.1, id, GetApplicationEventTarget(), 0, &hk) == noErr { hotkeyLabel = c.2; break }
     }
-    FileHandle.standardError.write("hotkey: \(hotkeyLabel)\n".data(using: .utf8)!)
   }
 }
 

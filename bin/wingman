@@ -13,9 +13,10 @@ with urllib.request.urlopen(req, timeout=120) as r:
         ch = r.read(64)
         if not ch: break
         buf += ch
-        if b"\x1e" not in buf:
-            sys.stdout.write(ch.decode(errors="ignore")); sys.stdout.flush()
+        if b"\x1e" not in buf and buf.count(b"\x1d") >= 2:
+            sys.stdout.write(ch.decode(errors="ignore").split("\x1d")[-1]); sys.stdout.flush()
     text, _, footer = buf.decode(errors="ignore").partition("\x1e")
+    if text.startswith("\x1d"): text = text.split("\x1d", 2)[-1]
     f = json.loads(footer or "{}")
     print("\n\nSources:")
     for s in f.get("sources", [])[:6]: print(f'  [S{s["n"]}] {s["source"]} · {s["title"]} · {s["date"]}  {s.get("url") or ""}')

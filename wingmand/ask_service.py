@@ -387,6 +387,37 @@ def answer(ix, q, depth="brief", live=False):
     sources = [{"n": n + 1, "source": x["source"], "title": x["title"], "date": x["date"], "url": x["url"]} for n, x in enumerate(srcs)]
     return stream, sources, pq, t_ret
 
+# ---------- meeting context + next question ----------
+_now_cache = {"t": 0, "v": None}
+def current_meeting(prof):
+    """Current calendar event (title, attendee count) via a Google OAuth file named in the profile. Cached 60 s."""
+    if time.time() - _now_cache["t"] < 60: return _now_cache["v"]
+    cfg = prof.p.get("calendar") or {}; v = None
+    try:
+        c = json.load(open(os.path.expanduser(cfg["google_oauth_file"])))
+        tok = httpx.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"], "refresh_token": c["refresh_token"], "grant_type": "refresh_token"}, timeout=20).json()["access_token"]
+        now = datetime.now(timezone.utc)
+        ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok},
+                       params={"timeMin": (now - timedelta(hours=3)).isoformat(), "timeMax": (now + timedelta(minutes=5)).isoformat(), "singleEvents": "true", "orderBy": "startTime"}, timeout=20).json()
+        live = [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime") and e.get("end", {}).get("dateTime")
+                and datetime.fromisoformat(e["start"]["dateTime"]) <= now + timedelta(minutes=5) and datetime.fromisoformat(e["end"]["dateTime"]) >= now]
+        if live:
+            e = live[-1]; att = [a for a in e.get("attendees", []) if not a.get("resource")]
+            v = {"title": e.get("summary", ""), "attendees": len(att) or 1, "end": e["end"]["dateTime"]}
+    except Exception as ex:
+        v = {"error": str(ex)[:120]}
+    _now_cache.update(t=time.time(), v=v); return v
+
+NEXTQ = """You predict the single most likely FOLLOW-UP question someone in the meeting will ask {user} next, given the question and {user}'s answer.
+Return only the question, max 12 words, no quotes."""
+_next_cache = {}
+def prefetch_next(ix, q, answer_text):
+    nq = llm(ix.prof, ix.prof.parse_model, NEXTQ.format(user=ix.prof.user), f"QUESTION: {q}\nANSWER: {answer_text}").strip().strip('"')
+    stream, sources, _, _ = answer(ix, nq, "say", live=True)
+    txt = "".join(stream); _next_cache[nq.lower()] = (txt, sources, time.time())
+    if len(_next_cache) > 30: _next_cache.pop(next(iter(_next_cache)))
+    return nq, txt, sources
+
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
     ix = Index(prof)
@@ -399,6 +430,9 @@ def serve(prof, port, refresh_minutes):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a): pass
         def do_GET(self):
+            if self.path == "/now":
+                out = json.dumps(current_meeting(prof) or {}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path != "/health": self.send_error(404); return
             body = json.dumps({"items": len(ix.items), "by_source": Counter(x["source"] for x in ix.items), **ix.status}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
@@ -408,12 +442,20 @@ def serve(prof, port, refresh_minutes):
                 g = body.get("meeting_id", ""); n = ix.forget(g) if re.fullmatch(r"[A-Za-z0-9_\-]+", g or "") else 0
                 out = json.dumps({"meeting_id": g, "deleted_items": n}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/next":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                t0 = time.time()
+                try: nq, txt, srcs = prefetch_next(ix, body.get("q", ""), body.get("answer", ""))
+                except Exception as e: nq, txt, srcs = "", "", []
+                out = json.dumps({"question": nq, "answer": txt, "sources": srcs, "t_s": round(time.time() - t0, 2)}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path != "/ask": self.send_error(404); return
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
             q = body.get("q", "").strip(); depth = body.get("depth", "brief"); live = bool(body.get("live"))
             if not q: self.send_error(400); return
             t0 = time.time(); stream, sources, pq, t_ret = answer(ix, q, depth, live)
             self.send_response(200); self.send_header("Content-Type", "text/plain; charset=utf-8"); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Cache-Control", "no-cache"); self.end_headers()
+            self.wfile.write(("\x1d" + json.dumps({"sources": sources, "t_retrieve_s": round(t_ret, 2)}) + "\x1d").encode()); self.wfile.flush()   # sources first
             first = None
             for ch in stream:
                 if first is None: first = time.time() - t0
