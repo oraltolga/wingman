@@ -22,5 +22,6 @@ with urllib.request.urlopen(req, timeout=120) as r:
     print(f'  first word {f.get("t_first_word_s")}s · total {f.get("t_total_s")}s')
 PY
   ;;
-  *) echo 'usage: wingman ask "question" | wingman health' ;;
+  forget) curl -s -X POST "http://127.0.0.1:$PORT/forget" -H 'Content-Type: application/json' -d "{\"meeting_id\": \"$2\"}"; echo ;;
+  *) echo 'usage: wingman ask "question" | wingman health | wingman forget <meeting_id>' ;;
 esac

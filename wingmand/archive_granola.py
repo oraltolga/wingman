@@ -100,6 +100,14 @@ def main():
         except Exception as e:
             stats["errors"] += 1; print(f"error {n['id']}: {e}", file=sys.stderr)
     json.dump(skip, open(skip_path, "w"))
+    days = prof.get("retention_days")
+    if days:   # delete local copies older than the retention period
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).strftime("%Y-%m-%d")
+        for f in os.listdir(mdir):
+            if not f.endswith(".json"): continue
+            rec = json.load(open(os.path.join(mdir, f))); n = rec.get("note", {})
+            d = ((n.get("calendar_event") or {}).get("start_time") or n.get("created_at") or "9999")[:10]
+            if d < cutoff: os.remove(os.path.join(mdir, f)); stats["pruned"] = stats.get("pruned", 0) + 1
     stats["ts"] = datetime.now(timezone.utc).isoformat()
     open(os.path.join(store, "archive-last-run.json"), "w").write(json.dumps(stats))
     print(json.dumps(stats))

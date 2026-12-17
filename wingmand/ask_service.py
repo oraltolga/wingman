@@ -181,7 +181,18 @@ class Index:
                         [(it["id"], h, it["source"], it["date"], it["title"], it["head"], it["text"], it["group"], it["people"], it["n_people"], it["url"], E[k].tobytes()) for k, (it, h) in enumerate(new)])
             with self.db: self.db.execute("insert or replace into runs values (?,?)", (name, started))
             self.status["sources"][name] = {"fetched": len(items), "since": since, "embedded_now": len(new)}
+        days = self.prof.p.get("retention_days")
+        if days:
+            cutoff = (date.today() - timedelta(days=int(days))).isoformat()
+            with self.db: n = self.db.execute("delete from items where date < ?", (cutoff,)).rowcount
+            self.status["retention"] = {"days": days, "cutoff": cutoff, "deleted_now": n}
         self.status["last_refresh"] = datetime.now(timezone.utc).isoformat(); self.load()
+
+    def forget(self, group):
+        with self.db: n = self.db.execute("delete from items where grp = ?", (group,)).rowcount
+        p = os.path.join(self.prof.store, "meetings", group + ".json")
+        if os.path.exists(p): os.remove(p)
+        self.load(); return n
 
     def load(self):
         rows = self.db.execute("select id, source, date, title, head, text, grp, people, n_people, url, emb from items").fetchall()
@@ -323,6 +334,11 @@ def serve(prof, port, refresh_minutes):
             body = json.dumps({"items": len(ix.items), "by_source": Counter(x["source"] for x in ix.items), **ix.status}).encode()
             self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
         def do_POST(self):
+            if self.path == "/forget":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                g = body.get("meeting_id", ""); n = ix.forget(g) if re.fullmatch(r"[A-Za-z0-9_\-]+", g or "") else 0
+                out = json.dumps({"meeting_id": g, "deleted_items": n}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path != "/ask": self.send_error(404); return
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
             q = body.get("q", "").strip(); depth = body.get("depth", "brief")
