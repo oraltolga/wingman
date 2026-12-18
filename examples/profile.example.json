@@ -1,0 +1,55 @@
+{
+ "name": "work",
+ "store": "~/Library/Application Support/Wingman/work",
+ "user_name": "Jordan",
+ "user_role": "Product lead",
+ "since": "2026-01-01",
+ "retention_days": 180,
+ "models": {
+  "provider": "anthropic",
+  "key_file": "~/.config/wingman/anthropic.env",
+  "key_var": "ANTHROPIC_API_KEY",
+  "parse": "claude-haiku-4-5-20251001",
+  "answer": "claude-haiku-4-5-20251001",
+  "deep": "claude-sonnet-5-5",
+  "brief": "claude-sonnet-5-5",
+  "brief_batch": "claude-haiku-5-5",
+  "recap": "claude-sonnet-5-5",
+  "embed": "local:sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
+ },
+ "prices_usd_per_mtok": {
+  "claude-haiku-4-5-20251001": {
+   "in": 1.0,
+   "out": 5.0
+  },
+  "claude-sonnet-5-5": {
+   "in": 2.0,
+   "out": 10.0
+  },
+  "claude-haiku-5-5": {
+   "in": 0.1,
+   "out": 0.5
+  }
+ },
+ "calendar": {
+  "google_oauth_file": "~/.config/wingman/google-work.json"
+ },
+ "brief_lead_min": 10,
+ "brief_min_people": 2,
+ "brief_morning_batch": "07:30",
+ "brief_evening_batch": "20:00",
+ "upcoming_hours": 24,
+ "sources": {
+  "wingman_live": {},
+  "gdrive": {
+   "max_files": 150
+  },
+  "gmail": {
+   "enabled": false,
+   "max_threads": 300
+  }
+ },
+ "glossary": {
+  "PIL": "pilot"
+ }
+}

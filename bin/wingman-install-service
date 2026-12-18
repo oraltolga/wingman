@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""Install Wingman's background pieces as launchd agents (start at login, restart on crash).
+
+  bin/wingman-install-service --profile profiles/work.json --name work --port 8787
+  bin/wingman-install-service --panel                     # the menu-bar app (~/Applications/Wingman.app)
+  bin/wingman-install-service --uninstall --name work
+"""
+import argparse, os, plistlib, subprocess, sys
+root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ap = argparse.ArgumentParser(); ap.add_argument("--profile"); ap.add_argument("--name", default="work"); ap.add_argument("--port", type=int, default=8787)
+ap.add_argument("--panel", action="store_true"); ap.add_argument("--uninstall", action="store_true"); a = ap.parse_args()
+label = "com.verluna.wingman.panel" if a.panel else f"com.verluna.wingman.ask.{a.name}"
+path = os.path.expanduser(f"~/Library/LaunchAgents/{label}.plist"); logs = os.path.expanduser("~/Library/Logs/Wingman"); os.makedirs(logs, exist_ok=True)
+dom = f"gui/{os.getuid()}"
+subprocess.run(["launchctl", "bootout", f"{dom}/{label}"], capture_output=True)
+if a.uninstall:
+    if os.path.exists(path): os.remove(path)
+    print("removed", label); sys.exit(0)
+if a.panel: args, log = [os.path.expanduser("~/Applications/Wingman.app/Contents/MacOS/Wingman")], "panel"
+else:
+    if not a.profile: sys.exit("--profile is required")
+    args, log = [f"{root}/.venv/bin/python", f"{root}/wingmand/ask_service.py", "--profile", os.path.abspath(a.profile), "--port", str(a.port)], f"ask-{a.name}"
+pl = {"Label": label, "ProgramArguments": args, "RunAtLoad": True, "KeepAlive": True,
+      "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+      "StandardOutPath": f"{logs}/{log}.log", "StandardErrorPath": f"{logs}/{log}.err"}
+with open(path, "wb") as f: plistlib.dump(pl, f)
+subprocess.run(["launchctl", "bootstrap", dom, path], check=True)
+print("installed", label, "->", path, "(logs in ~/Library/Logs/Wingman)")

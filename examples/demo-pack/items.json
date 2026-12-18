@@ -1,0 +1,65 @@
+[
+ {
+  "source": "meeting",
+  "days_ago": 6,
+  "title": "Pilot planning",
+  "people": "maya chen, alex romero, jon park, jordan",
+  "text": "## Decisions\n- The pilot read-out is planned for the end of March.\n- We start with the onboarding play; the second read-out follows in June.\n## Open\n- Maya asked who defines an 'active user'. Jordan to propose a definition.\n- Alex: pilot start is blocked on data access until IT approves."
+ },
+ {
+  "source": "meeting",
+  "days_ago": 3,
+  "title": "Maya / Jordan 1:1",
+  "people": "maya chen, jordan",
+  "text": "## Notes\n- Agreed: the holdout is 10% of eligible accounts, randomised by account, fixed until the March read-out.\n- Maya owns the final account list; Jordan owns tagging and the baseline.\n- Next 1:1: review the tagging plan."
+ },
+ {
+  "source": "meeting",
+  "days_ago": 2,
+  "title": "Design review \u00b7 onboarding form",
+  "people": "sam iyer, maya chen, jordan",
+  "text": "## Decisions\n- Onboarding form v2: fewer fields, AI check for missing info, auto-assign by product.\n- Not live until legal review is done.\n## Actions\n- Sam: send the legal review request.\n- Jordan: update the form copy."
+ },
+ {
+  "source": "slack",
+  "days_ago": 1,
+  "title": "Slack #pilot",
+  "people": "alex romero, jordan",
+  "text": "Alex Romero: Access is approved, pilot data flows from tomorrow.\nJordan: Great, I'll start the baseline on Monday."
+ },
+ {
+  "source": "slack",
+  "days_ago": 4,
+  "title": "Slack #gtm",
+  "people": "jon park, jordan",
+  "text": "Jon Park: Customers keep asking about the timeline. Can we say March for the first results?\nJordan: Yes, end of March for the read-out, but no numbers before then."
+ },
+ {
+  "source": "jira",
+  "days_ago": 2,
+  "title": "Jira PIL-42",
+  "people": "",
+  "text": "PIL-42 Pilot read-out date and format [status: In Progress; assignee: Jordan]\nRead-out end of March. Format: holdout vs treatment, pipeline per account, adoption."
+ },
+ {
+  "source": "jira",
+  "days_ago": 5,
+  "title": "Jira PIL-38",
+  "people": "",
+  "text": "PIL-38 Define active user [status: Done; assignee: Jordan]\nActive user = acted in the workspace at least once per week (send, enrol, log)."
+ },
+ {
+  "source": "gitlab",
+  "days_ago": 1,
+  "title": "MR acme/workspace!120",
+  "people": "",
+  "text": "MR acme/workspace!120: Tag plays on opportunities [merged, merged 2026-12-16]\nEvery opportunity created from a play gets the play id, so pipeline from plays is measurable."
+ },
+ {
+  "source": "drive",
+  "days_ago": 7,
+  "title": "Pilot plan (doc)",
+  "people": "maya chen",
+  "text": "# Pilot plan\n| Phase | Date | Owner |\n| Tagging + baseline | Jan | Jordan |\n| Holdout read-out #1 | end of March | Maya |\n| Read-out #2 | June | Maya |\nSuccess: weekly active users, pipeline per account vs holdout."
+ }
+]

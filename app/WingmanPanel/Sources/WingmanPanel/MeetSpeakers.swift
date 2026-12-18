@@ -81,7 +81,7 @@ final class MeetSpeakers {
         guard let s = ax(e, a) as? String, s.count < 160 else { continue }
         let l = s.lowercased()
         if let w = Self.speakingWords.first(where: { l.contains($0) }) {
-          // "Laura Thierman, speaking" / "Laura Thierman is speaking" / "Speaking: Laura"
+          // "Maya Chen, speaking" / "Maya Chen is speaking" / "Speaking: Maya"
           var name = s.replacingOccurrences(of: w, with: "", options: .caseInsensitive)
           name = name.components(separatedBy: CharacterSet(charactersIn: ",;:()|·")).map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.count >= 2 && $0.count <= 40 } ?? ""
           if !name.isEmpty && !["you", "du", "sie"].contains(name.lowercased()) { return name }

@@ -1,0 +1,58 @@
+{
+ "title": "Pilot planning review",
+ "attendees": 6,
+ "purpose": "Agree the pilot scope and the read-out date before goals lock on Friday.",
+ "your_stake": "You own the measurement: tagging and the baseline. Watch for a target set before the baseline exists.",
+ "open_threads": [
+  "Maya asked who defines an 'active user' (doc comment, 2 days ago).",
+  "Alex: the pilot start was blocked on data access; approved yesterday (Slack)."
+ ],
+ "people": [
+  {
+   "name": "Alex Romero",
+   "cares_about": "cost"
+  },
+  {
+   "name": "Maya Chen",
+   "cares_about": "definitions"
+  },
+  {
+   "name": "Jon Park",
+   "cares_about": "timeline"
+  },
+  {
+   "name": "Sam Iyer",
+   "cares_about": "adoption"
+  }
+ ],
+ "raise": [
+  {
+   "point": "Baseline first",
+   "why": "Targets need a measured baseline; tagging is live since this week.",
+   "comment": "Suggest: Q1 measures the baseline, targets from Q2.",
+   "anchor": ""
+  },
+  {
+   "point": "Name the core systems",
+   "why": "'All systems' is too broad to measure.",
+   "comment": "Could we list the core systems explicitly?",
+   "anchor": ""
+  }
+ ],
+ "likely_questions": [
+  {
+   "q": "When is the read-out?",
+   "say": "End of March, on the onboarding play. The second read-out follows in June.",
+   "deep": "- PIL-42\n- Pilot plan doc"
+  },
+  {
+   "q": "How do we measure it?",
+   "say": "Plays are tagged on opportunities since this week, so we compare pipeline per account against the 10% holdout.",
+   "deep": "- MR !120\n- 1:1 with Maya"
+  }
+ ],
+ "context": [],
+ "docs": [
+  "demo"
+ ]
+}

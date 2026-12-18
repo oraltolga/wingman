@@ -285,7 +285,16 @@ def src_gmail(prof, cfg, since):
         if not page: break
     return out
 
-SOURCES = {"gdrive": src_gdrive, "confluence": src_confluence, "gmail": src_gmail, "wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
+def src_fixtures(prof, cfg, since):
+    """Fictional items from a JSON file (demo pack / tests). Each item: source, days_ago, title, text, people."""
+    out = []
+    for i, x in enumerate(json.load(open(os.path.expanduser(cfg["file"])))):
+        d = (date.today() - timedelta(days=int(x.get("days_ago", 0)))).isoformat()
+        out.append(dict(id=f"fx:{i}", source=x["source"], date=d, title=x["title"], head=f'{x["title"]} ({d})', text=x["text"],
+                        group=f"fx:{i}", people=x.get("people", ""), n_people=len([p for p in x.get("people", "").split(",") if p.strip()]), url=None))
+    return out
+
+SOURCES = {"fixtures": src_fixtures, "gdrive": src_gdrive, "confluence": src_confluence, "gmail": src_gmail, "wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
 
 # ---------- index ----------
 TOK = re.compile(r"[a-z0-9]+(?:-[0-9]+)?")

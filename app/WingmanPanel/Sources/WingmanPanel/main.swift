@@ -57,6 +57,23 @@ struct Head: Decodable { let sources: [Source] }
 
 final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
+// dev/demo only: a neutral "video call" backdrop so recordings never show anything else on screen
+struct DemoBackdrop: View {
+  let names = ["Maya Chen", "Alex Romero", "Jon Park", "Sam Iyer", "Lea Weber", "You"]
+  var body: some View {
+    GeometryReader { g in
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+        ForEach(names, id: \.self) { n in
+          ZStack(alignment: .bottomLeading) {
+            RoundedRectangle(cornerRadius: 12).fill(Color(white: n == "Maya Chen" ? 0.11 : 0.075))
+            Text(n).font(.system(size: 14)).foregroundColor(Color(white: 0.55)).padding(12)
+          }.frame(height: (g.size.height - 260) / 2)
+        }
+      }.padding(.horizontal, 60).padding(.top, 230)
+    }.background(Color(red: 0.03, green: 0.035, blue: 0.04))
+  }
+}
+
 @MainActor final class App: NSObject, NSApplicationDelegate {
   let m = Model(); let live = Live(); let settings = SettingsModel(); let ctx = ContextModel(); let conns = ConnectionsModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
@@ -103,6 +120,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       DispatchQueue.main.asyncAfter(deadline: .now() + 12) { print("SELFTEST " + self.m.status + " · sources \(self.m.sources.count) · chars \(self.m.answer.count)"); fflush(stdout); NSApp.terminate(nil) }
     }
     if let i = args.firstIndex(of: "--demo-phase"), i + 1 < args.count { demo(args[i + 1]) }
+    if args.contains("--demo-tour") { tour() }
     if let i = args.firstIndex(of: "--demo-drop"), i + 1 < args.count {
       dropFiles([URL(fileURLWithPath: args[i + 1])])
       if let j = args.firstIndex(of: "--demo-note"), j + 1 < args.count {
@@ -167,7 +185,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
 
   // ----- live -----
   // ----- profile router: the profile whose calendar has the current meeting wins; menu can pin one -----
-  let profiles: [ProfileRef] = ListenConfig.load().profiles ?? []
+  // WINGMAN_PORT pins one service (demo / dev): no profile routing, so nothing else can show up
+  let profiles: [ProfileRef] = ProcessInfo.processInfo.environment["WINGMAN_PORT"] != nil ? [] : (ListenConfig.load().profiles ?? [])
   var profileChoice: String { get { UserDefaults.standard.string(forKey: "profile") ?? "auto" } set { UserDefaults.standard.set(newValue, forKey: "profile") } }
   func activate(_ name: String) {
     guard let p = profiles.first(where: { $0.name == name }), !listener.running else { return }
@@ -355,6 +374,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
     case "settings": menuSettings()
+    case "tour": tour()
     case "landed":
       live.log = [("Alex, what did you and Maya agree on for the pilot fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
       var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/recap")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -363,6 +383,36 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
         DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.recap = r; self.live.recapping = false } } }.resume()
     default: break
     }
+  }
+
+  // dev: a scripted ~35 s tour of the real UI on the demo pack (for screenshots and the README video)
+  var tourLevel: Timer?
+  var backdrop: NSWindow?
+  func showBackdrop() {
+    let f = targetScreen().frame
+    let w = NSWindow(contentRect: f, styleMask: [.borderless], backing: .buffered, defer: false)
+    w.level = .floating; w.isOpaque = true; w.backgroundColor = NSColor(red: 0.03, green: 0.035, blue: 0.04, alpha: 1)
+    w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]; w.ignoresMouseEvents = true
+    w.contentView = NSHostingView(rootView: DemoBackdrop()); w.setFrame(f, display: true); w.orderFrontRegardless(); backdrop = w
+    panel.orderFrontRegardless()
+  }
+  func tour() {
+    let at: (Double, @escaping () -> Void) -> Void = { t, f in DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+    showBackdrop()
+    refreshBrief()
+    at(1.5) { self.set(.pre); self.surface(key: false) }
+    at(4.0) { withAnimation(self.live.spring()) { self.live.showBrief = true } }
+    at(10.5) { withAnimation(self.live.spring()) { self.live.showBrief = false }; self.live.startedAt = Date(); self.set(.listening)
+      self.tourLevel = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { _ in MainActor.assumeIsolated { self.live.level = Double.random(in: 0.25...0.95) } } }
+    at(14.5) { self.live.doBank(9); self.live.ghostKind = "question"; withAnimation(self.live.spring()) { self.live.ghost = "what did we decide about the onboarding form?"; self.live.phase = .ghost } }
+    at(18.5) { self.live.doBank(14); self.m.question = "Jordan, when is the pilot read-out planned?"; self.m.depth = "say"; self.m.asked = true; self.m.live = true
+      self.set(.asked); self.m.ask() }
+    at(28.0) { self.live.folded = "“End of March, on the onboarding play”"; self.set(.folded) }
+    at(31.0) { self.tourLevel?.invalidate(); self.live.level = 0; self.live.log = [("Jordan, when is the pilot read-out planned?", "")]; self.live.recapping = true; self.set(.landed)
+      var req = URLRequest(url: URL(string: "http://127.0.0.1:\(self.m.port)/recap")!); req.httpMethod = "POST"; req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      req.httpBody = try? JSONSerialization.data(withJSONObject: [:] as [String: Any])
+      URLSession.shared.dataTask(with: req) { d, _, _ in let r = d.flatMap { try? JSONDecoder().decode(Recap.self, from: $0) }
+        DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.recap = r; self.live.recapping = false } } }.resume() }
   }
 
   // ----- menu -----
