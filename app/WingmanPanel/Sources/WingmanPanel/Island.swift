@@ -46,7 +46,7 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var brief: Brief?; @Published var showBrief = false
   @Published var recap: Recap?; @Published var recapping = false
   @Published var started = ""
-  @Published var showSettings = false
+  @Published var showSettings = false; @Published var showToday = false
   @Published var profile = ""
   @Published var showContext = false; @Published var dropHover = false   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -112,6 +112,7 @@ struct IslandView: View {
     VStack(spacing: 8) {
       pill
       if live.showContext { ContextView(c: ctx, close: onCloseContext).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      else if live.showToday { TodayView(t: TodayModel.shared).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showSettings { SettingsView(s: settings, conn: conns, profiles: profileList).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
           insertion: .scale(scale: 0.97, anchor: .top).combined(with: .opacity).combined(with: .offset(y: -6)), removal: .opacity)) }
@@ -124,6 +125,7 @@ struct IslandView: View {
     .frame(width: 880, height: 700, alignment: .top)
     .animation(live.spring(0.42, 0.8), value: live.showBrief)
     .animation(live.spring(0.42, 0.8), value: live.showSettings)
+    .animation(live.spring(0.42, 0.8), value: live.showToday)
     .animation(live.spring(0.42, 0.8), value: live.showContext)
     .onDrop(of: [.fileURL], isTargeted: $live.dropHover) { providers in
       var urls: [URL] = []; let g = DispatchGroup()

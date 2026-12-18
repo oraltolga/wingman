@@ -794,6 +794,14 @@ def calendar_events(prof, tmin, tmax):
                        params={"timeMin": tmin.isoformat(), "timeMax": tmax.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
         return [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime")]
     if cfg.get("microsoft"): return ms_calendar_events(prof, tmin, tmax)
+    if cfg.get("demo_events"):          # demo pack: fictional events placed relative to when the store was built
+        base = datetime.fromisoformat(json.load(open(os.path.expanduser(cfg["demo_events"])))["base"]); out = []
+        for x in json.load(open(os.path.expanduser(cfg["demo_events"])))["events"]:
+            st = base + timedelta(minutes=x["offset_min"]); en = st + timedelta(minutes=x.get("duration_min", 30))
+            if en < tmin or st > tmax: continue
+            out.append({"id": x["id"], "summary": x["title"], "start": {"dateTime": st.isoformat()}, "end": {"dateTime": en.isoformat()},
+                        "attendees": [{"email": f"p{i}@example.com", "displayName": n} for i, n in enumerate(x.get("people", []))], "description": "", "hangoutLink": "https://meet.google.com"})
+        return sorted(out, key=lambda e: e["start"]["dateTime"])
     if cfg.get("ical_file") or cfg.get("ical_keychain"):
         import icalendar, recurring_ical_events
         if time.time() - _ics_cache["t"] > 300:
@@ -1027,11 +1035,112 @@ def build_recap(ix, fname=None):
     r = llm_struct(prof, prof.p.get("models", {}).get("recap", prof.deep_model), RECAP.format(user=prof.user), "TRANSCRIPT:\n" + txt, RECAP_SCHEMA, "recap", max_tokens=8000)
     r["file"] = f; r["lines"] = len(lines)
     try:
+        b = _brief_for_time(prof, datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone())
+        if b: r["title"], r["event_id"] = b.get("title"), b.get("event_id")
+    except Exception: pass
+    _board_cache["t"] = 0
+    try:
         st = datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone().astimezone(timezone.utc).isoformat()
         r["usage"] = usage_summary(prof, st)
     except Exception: pass
     od = os.path.join(prof.store, "recaps"); os.makedirs(od, exist_ok=True); json.dump(r, open(os.path.join(od, f.replace(".jsonl", ".json")), "w"), indent=1)
     return r
+
+# ---------- today board (desktop widget + panel): left today, done today, open actions ----------
+def _brief_for_time(prof, st, window_min=45):
+    bd = os.path.join(prof.store, "briefs"); best = None
+    for f in os.listdir(bd) if os.path.isdir(bd) else []:
+        try: b = json.load(open(os.path.join(bd, f))); bs = datetime.fromisoformat(b["start"])
+        except Exception: continue
+        dt = abs((bs - st).total_seconds())
+        if dt < window_min * 60 and (best is None or dt < best[0]): best = (dt, b)
+    return best[1] if best else None
+
+def recap_list(prof, days=7):
+    """Stored recaps, newest first, with meeting title/event (from the matching brief) and their actions."""
+    od = os.path.join(prof.store, "recaps"); out = []; cutoff = (date.today() - timedelta(days=days)).isoformat()
+    state = actions_state(prof)
+    for f in sorted(os.listdir(od), reverse=True) if os.path.isdir(od) else []:
+        if not f.endswith(".json") or f[:10] < cutoff: continue
+        try: r = json.load(open(os.path.join(od, f))); st = datetime.strptime(f[:17], "%Y-%m-%d_%H%M%S").astimezone()
+        except Exception: continue
+        if r.get("error"): continue
+        if not r.get("title"):
+            b = _brief_for_time(prof, st); r["title"] = (b or {}).get("title") or f"Meeting {st.strftime('%H:%M')}"; r["event_id"] = (b or {}).get("event_id")
+        acts = [{"id": f"{f[:-5]}:{i}", "text": a.get("action", ""), "due": a.get("due") or "", "draft": a.get("draft", ""),
+                 "done": bool(state.get(f"{f[:-5]}:{i}")), "meeting": r["title"], "date": st.date().isoformat(), "recap": f[:-5]}
+                for i, a in enumerate(r.get("my_actions") or [])]
+        out.append({"recap": f[:-5], "title": r["title"], "event_id": r.get("event_id"), "start": st.isoformat(), "date": st.date().isoformat(),
+                    "decisions": (r.get("decisions") or [])[:2], "actions": acts})
+    return out
+
+def actions_state(prof):
+    p = os.path.join(prof.store, "actions_state.json")
+    try: return json.load(open(p))
+    except Exception: return {}
+
+def set_action(prof, aid, done):
+    if not re.fullmatch(r"[0-9_\-]+:[0-9]+", aid or ""): raise ValueError("bad action id")
+    with _usage_lock:
+        s = actions_state(prof)
+        if done: s[aid] = datetime.now(timezone.utc).isoformat()
+        else: s.pop(aid, None)
+        p = os.path.join(prof.store, "actions_state.json"); json.dump(s, open(p + ".tmp", "w")); os.replace(p + ".tmp", p)
+    _board_cache["t"] = 0; return {"id": aid, "done": done}
+
+def action_draft(prof, aid):
+    rid, _, i = (aid or "").partition(":")
+    if not re.fullmatch(r"[0-9_\-]+", rid) or not i.isdigit(): return ""
+    try: return (json.load(open(os.path.join(prof.store, "recaps", rid + ".json"))).get("my_actions") or [])[int(i)].get("draft", "")
+    except Exception: return ""
+
+def _granola_today(prof):
+    md = os.path.join(prof.store, "meetings"); out = []; today = date.today().isoformat()
+    for f in os.listdir(md) if os.path.isdir(md) else []:
+        try: n = json.load(open(os.path.join(md, f)))["note"]
+        except Exception: continue
+        st = (n.get("calendar_event") or {}).get("start_time") or ""
+        if st[:10] == today or (n.get("created_at") or "")[:10] == today: out.append({"title": n.get("title") or "", "start": st, "url": n.get("web_url")})
+    return out
+
+_board_cache = {"t": 0, "v": None}
+def board(prof):
+    """One call for the widget: meetings left today (with brief preview), today's done meetings, open actions (7 days). Cached 60 s."""
+    if time.time() - _board_cache["t"] < 60 and _board_cache["v"]: return _board_cache["v"]
+    now = datetime.now(timezone.utc); loc = datetime.now().astimezone(); day0 = loc.replace(hour=0, minute=0, second=0, microsecond=0)
+    lead = int(prof.p.get("brief_lead_min", 10)); minp = int(prof.p.get("brief_min_people", 2))
+    left, done = [], []
+    try: evs = calendar_events(prof, day0, day0 + timedelta(days=1))
+    except Exception as ex: return {"left": [], "done": [], "actions": [], "error": str(ex)[:120], "profile": prof.p.get("name", "")}
+    recs = recap_list(prof); gran = _granola_today(prof)
+    for e in evs:
+        st, en = e.get("start", {}).get("dateTime"), e.get("end", {}).get("dateTime")
+        if not st or not en: continue
+        sd, ed = datetime.fromisoformat(st), datetime.fromisoformat(en)
+        att = [a for a in e.get("attendees", []) if not a.get("resource")]; n = len(att) or 1; solo = len(att) <= 1   # lunch, focus time, blockers
+        if ed > now:
+            b = {}; p = os.path.join(prof.store, "briefs", (e.get("id") or "") + ".json")
+            if os.path.exists(p):
+                try: b = json.load(open(p))
+                except Exception: b = {}
+            ok = bool(b) and not b.get("error")
+            status = "solo" if solo or n < minp else "ready" if ok else "retrying" if b.get("error") else "building" if sd - now < timedelta(hours=12) else "scheduled"
+            rz = (b.get("raise") or [{}])[0] if ok else {}; lq = (b.get("likely_questions") or [{}])[0] if ok else {}
+            left.append({"id": e.get("id"), "title": e.get("summary", ""), "start": st, "end": en, "attendees": n, "status": status,
+                         "now": sd <= now, "purpose": b.get("purpose") if ok else None, "stake": b.get("your_stake") if ok else None,
+                         "raise": rz.get("point"), "raise_why": rz.get("why"), "question": lq.get("q"), "answer": lq.get("say"),
+                         "built_at": b.get("built_at") if ok else None, "brief_at": (sd - timedelta(minutes=lead)).isoformat() if n >= minp else None})
+        elif not solo and n >= minp:
+            r = next((x for x in recs if x.get("event_id") == e.get("id") or abs((datetime.fromisoformat(x["start"]) - sd).total_seconds()) < 45 * 60), None)
+            g = next((x for x in gran if x["start"] and abs((datetime.fromisoformat(x["start"].replace("Z", "+00:00")) - sd).total_seconds()) < 20 * 60), None)
+            if not r and not g: continue
+            done.append({"id": e.get("id"), "title": e.get("summary", ""), "start": st, "recap": r["recap"] if r else None,
+                         "notes_url": (g or {}).get("url"), "actions": [a for a in (r or {}).get("actions", []) if not a["done"]]})
+    shown = {a["id"] for d in done for a in d["actions"]}
+    older = [a for x in recs for a in x["actions"] if not a["done"] and a["id"] not in shown]
+    older.sort(key=lambda a: (a["date"] != loc.date().isoformat(), a["date"]))    # today first, then the oldest
+    v = {"profile": prof.p.get("name", ""), "left": left, "done": done, "actions": older, "now": now.isoformat()}
+    _board_cache.update(t=time.time(), v=v); return v
 
 # ---------- user context: files you attach to a meeting (highest priority) ----------
 CTX_SCHEMA = {"type": "object", "properties": {
@@ -1375,6 +1484,16 @@ def serve(prof, port, refresh_minutes):
                 else: b = latest_brief(prof)
                 out = json.dumps(b or {}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/board" or self.path.startswith("/board?"):
+                out = json.dumps(board(prof), default=str).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path.startswith("/recaps/"):
+                rid = self.path.split("/recaps/", 1)[1].split("?")[0]; p = os.path.join(prof.store, "recaps", rid + ".json")
+                out = json.dumps(json.load(open(p)) if re.fullmatch(r"[0-9_\-]+", rid) and os.path.exists(p) else {}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path.startswith("/actions/draft?id="):
+                out = json.dumps({"draft": action_draft(prof, urllib.parse.unquote(self.path.split("id=", 1)[1]))}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path.startswith("/connections"):
                 out = json.dumps(connections(prof, refresh="refresh=1" in self.path)).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
@@ -1453,6 +1572,11 @@ def serve(prof, port, refresh_minutes):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
                 try: out = json.dumps(build_recap(ix, body.get("file"))).encode()
                 except Exception as e: out = json.dumps({"error": f"{type(e).__name__}: {str(e)[:150]}"}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/actions/done":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                try: out = json.dumps(set_action(prof, body.get("id", ""), bool(body.get("done", True)))).encode()
+                except Exception as e: out = json.dumps({"error": str(e)[:120]}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/event":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")

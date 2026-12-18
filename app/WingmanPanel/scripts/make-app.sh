@@ -30,6 +30,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>Wingman</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>Wingman links</string><key>CFBundleURLSchemes</key><array><string>wingman</string></array></dict></array>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>Wingman transcribes your side of meetings on this Mac. No audio is stored.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Wingman transcribes the meeting audio on this Mac. No audio is stored.</string>

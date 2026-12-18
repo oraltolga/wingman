@@ -135,6 +135,7 @@ struct DemoBackdrop: View {
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
     case kVK_Escape where live.showContext: closeContext(); return nil
+    case kVK_Escape where live.showToday: withAnimation(live.spring()) { live.showToday = false }; hideIfIdle(); return nil
     case kVK_Escape where live.showSettings: withAnimation(live.spring()) { live.showSettings = false }; rebuildListenMode(); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .landed: set(.idle); hideIfIdle(); return nil
     case kVK_Escape where live.phase == .pre && !live.started.isEmpty: live.started = ""; set(.idle); hideIfIdle(); return nil
@@ -238,6 +239,58 @@ struct DemoBackdrop: View {
     var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/event")!); req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try? JSONSerialization.data(withJSONObject: ["type": type].merging(extra) { a, _ in a })
     URLSession.shared.dataTask(with: req).resume()
+  }
+
+  // ----- wingman:// links (desktop widget): brief, recap, copy, today -----
+  func application(_ application: NSApplication, open urls: [URL]) { for u in urls { handle(u) } }
+  func handle(_ u: URL) {
+    guard u.scheme == "wingman" else { return }
+    let q = Dictionary(uniqueKeysWithValues: (URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+    let port = q["port"].flatMap { Int($0) != nil ? $0 : nil } ?? m.port
+    switch u.host ?? "" {
+    case "brief": openBrief(q["event"] ?? "", port)
+    case "recap": openRecap(q["id"] ?? "", port)
+    case "copy": copyDraft(q["id"] ?? "", port)
+    case "today": openToday()
+    default: openToday()
+    }
+  }
+  func closeOverlays() { live.showBrief = false; live.showSettings = false; live.showContext = false; live.showToday = false; m.manual = false }
+  func openToday() {
+    let t = TodayModel.shared; t.ports = profiles.isEmpty ? [m.port] : profiles.map { String($0.port) }
+    t.openBrief = { [weak self] e, p in self?.openBrief(e, p) }; t.openRecap = { [weak self] r, p in self?.openRecap(r, p) }; t.copyDraft = { [weak self] a, p in self?.copyDraft(a, p) }
+    t.finished = []; closeOverlays(); if live.phase == .landed || live.phase == .pre { set(.idle) }
+    withAnimation(live.spring()) { live.showToday = true }; surface(key: true); t.load()
+  }
+  func openBrief(_ event: String, _ port: String) {
+    guard event.range(of: #"^[A-Za-z0-9_\-]+$"#, options: .regularExpression) != nil, let u = URL(string: "http://127.0.0.1:\(port)/brief?event=\(event)") else { return }
+    URLSession.shared.dataTask(with: u) { d, _, _ in
+      guard let d, let b = try? JSONDecoder().decode(Brief.self, from: d), b.event_id != nil, b.error == nil else { return }
+      DispatchQueue.main.async {
+        self.closeOverlays(); self.live.brief = b; self.dismissedBrief = nil; self.set(.pre)
+        withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: true)
+      }
+    }.resume()
+  }
+  func openRecap(_ id: String, _ port: String) {
+    guard let u = URL(string: "http://127.0.0.1:\(port)/recaps/\(id)") else { return }
+    URLSession.shared.dataTask(with: u) { d, _, _ in
+      guard let d, let r = try? JSONDecoder().decode(Recap.self, from: d), r.summary != nil else { return }
+      DispatchQueue.main.async { self.closeOverlays(); self.live.log = []; self.live.recapping = false; self.live.recap = r; self.set(.landed); self.surface(key: true) }
+    }.resume()
+  }
+  func copyDraft(_ id: String, _ port: String) {
+    guard let enc = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics), let u = URL(string: "http://127.0.0.1:\(port)/actions/draft?id=\(enc)") else { return }
+    URLSession.shared.dataTask(with: u) { d, _, _ in
+      guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: String], let t = j["draft"], !t.isEmpty else { return }
+      DispatchQueue.main.async {
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string)
+        if self.live.phase == .idle && !self.live.showToday {
+          self.live.folded = "Draft copied"; self.set(.folded); self.surface(key: false)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { if self.live.phase == .folded && self.live.folded == "Draft copied" { self.set(.idle); self.hideIfIdle() } }
+        }
+      }
+    }.resume()
   }
 
   // ----- brief -----
@@ -374,6 +427,7 @@ struct DemoBackdrop: View {
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
     case "settings": menuSettings()
+    case "today": openToday()
     case "tour": tour()
     case "landed":
       live.log = [("Alex, what did you and Maya agree on for the pilot fields?", "")]; live.recapping = true; set(.landed); surface(key: false)
@@ -452,6 +506,7 @@ struct DemoBackdrop: View {
     menu.addItem(.separator()); menu.addItem(healthItem); attentionItem.target = self; menu.addItem(attentionItem)
     let cal = NSMenuItem(title: "Record speaker sample (during a call)", action: #selector(recordSpeakerSample), keyEquivalent: ""); cal.target = self
     menu.addItem(.separator()); menu.addItem(cal)
+    let td = NSMenuItem(title: "Today…", action: #selector(menuToday), keyEquivalent: "t"); td.target = self; menu.addItem(td)
     let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
     menu.addItem(.separator()); menu.addItem(st)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
@@ -469,6 +524,7 @@ struct DemoBackdrop: View {
   @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
   @objc func menuOpen() { hotkey() }
   @objc func menuQuit() { NSApp.terminate(nil) }
+  @objc func menuToday() { openToday() }
   @objc func recordSpeakerSample() {
     guard MeetSpeakers.trusted(prompt: true) else { listenStatus.title = "Listen: allow Accessibility for Wingman first"; return }
     let dir = (ListenConfig.load().store as NSString).expandingTildeInPath + "/ax-samples"
