@@ -10,7 +10,7 @@ struct Head: Decodable { let sources: [Source] }
   @Published var question = ""; @Published var answer = ""; @Published var sources: [Source] = []
   @Published var status = ""; @Published var busy = false; @Published var depth = "brief"
   @Published var asked = false; @Published var manual = false
-  var live = false; var task: Task<Void, Never>?; var onDone: (() -> Void)?
+  var live = false; var task: Task<Void, Never>?; var onDone: (() -> Void)?; var lastFirstWord: Double = 0
   var port = ProcessInfo.processInfo.environment["WINGMAN_PORT"] ?? "8787"
   func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(answer, forType: .string); status = "copied" }
   func show(_ q: String, _ a: String, _ s: [Source]) { task?.cancel(); question = q; answer = a; busy = false; withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) { sources = Array(s.prefix(6)) }; status = "prefetched · instant" }
@@ -47,6 +47,7 @@ struct Head: Decodable { let sources: [Source] }
         }
         answer = answer.trimmingCharacters(in: .whitespacesAndNewlines); busy = false
         let f = try? JSONDecoder().decode(Footer.self, from: footer)
+        lastFirstWord = firstAt ?? f?.t_first_word_s ?? 0
         status = String(format: "sources · first words %.1fs · total %.1fs", firstAt ?? f?.t_first_word_s ?? 0, CACurrentMediaTime() - t0)
         onDone?()
       } catch { if !Task.isCancelled { busy = false; status = "Ask service not reachable on 127.0.0.1:\(port)" } }
@@ -91,7 +92,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
       onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, conns: conns, profileList: (ListenConfig.load().profiles ?? []).map { ($0.name, String($0.port)) }, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() }))
     panel = p
-    m.onDone = { [weak self] in self?.afterAnswer() }
+    m.onDone = { [weak self] in self?.afterAnswer(); if let s = self { s.event("answer", ["first_word_s": s.m.lastFirstWord, "kind": s.m.asked ? "asked" : (s.m.live ? "live" : "typed")]) } }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
     registerHotKey(); setupStatusItem()
     Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in MainActor.assumeIsolated { self.refreshMeeting(); self.refreshBrief() } }; refreshMeeting(); refreshBrief()
@@ -213,6 +214,13 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
       }
     }.resume()
   }
+  // ----- validation events (local, for the weekly report) -----
+  func event(_ type: String, _ extra: [String: Any] = [:]) {
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/event")!); req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try? JSONSerialization.data(withJSONObject: ["type": type].merging(extra) { a, _ in a })
+    URLSession.shared.dataTask(with: req).resume()
+  }
+
   // ----- brief -----
   var dismissedBrief: String?
   var briefIsCurrent: Bool { guard let d = live.brief?.startDate else { return false }; let s = d.timeIntervalSinceNow; return s < 20 * 60 && s > -120 * 60 }
@@ -256,12 +264,12 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     let s = askedScore(text)
     if s < 0.5 { checkPointer(text) }
     if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 8 {   // a new strong question replaces the current one
-      lastTrigger = Date(); live.doBank(14)
+      lastTrigger = Date(); live.doBank(14); event("asked_trigger")
       m.question = text; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false
       set(.asked); surface(key: false)
       if let p = preparedMatch(text) { m.show(text, p.say, []); m.status = "prepared in the brief · instant"; afterAnswer() } else { m.ask() }
     } else if s >= 0.5, live.phase == .listening {
-      live.doBank(9); live.ghostKind = "question"; withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
+      live.doBank(9); live.ghostKind = "question"; event("question_shown"); withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
       ghostTimer?.invalidate(); ghostTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
     }
   }
@@ -277,13 +285,14 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
             let title = it["title"] as? String, let detail = it["detail"] as? String else { return }
       DispatchQueue.main.async {
         guard self.live.phase == .listening, !self.shownPointers.contains(title) else { return }
-        self.shownPointers.insert(title); self.live.doBank(6); self.live.ghostKind = "topic"; self.live.ghostDetail = detail
+        self.shownPointers.insert(title); self.event("pointer_shown"); self.live.doBank(6); self.live.ghostKind = "topic"; self.live.ghostDetail = detail
         withAnimation(self.live.spring()) { self.live.ghost = title; self.live.phase = .ghost }
         self.ghostTimer?.invalidate(); self.ghostTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
       }
     }.resume()
   }
   func takeGhost() {
+    event(live.ghostKind == "topic" ? "pointer_opened" : "question_taken")
     if live.ghostKind == "topic" { ghostTimer?.invalidate(); m.depth = "say"; m.asked = false; m.manual = false; m.show(live.ghost, live.ghostDetail, []); m.status = "from your brief · instant"; set(.asked); surface(key: true); return }
     ghostTimer?.invalidate(); m.question = live.ghost; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false; set(.asked); surface(key: true); m.ask() }
   func onSpeechStart(_ speaker: String) {
@@ -316,7 +325,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     if let d = try? JSONSerialization.data(withJSONObject: rec) {
       if !FileManager.default.fileExists(atPath: dir) { FileManager.default.createFile(atPath: dir, contents: nil) }
       if let h = FileHandle(forWritingAtPath: dir) { h.seekToEndOfFile(); h.write(d + "\n".data(using: .utf8)!); h.closeFile() } }
-    m.status = up ? "helpful · saved" : "not helpful · saved"
+    m.status = up ? "helpful · saved" : "not helpful · saved"; event(up ? "feedback_up" : "feedback_down")
   }
 
   // ----- listening -----

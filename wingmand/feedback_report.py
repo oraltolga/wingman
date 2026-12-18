@@ -10,7 +10,10 @@ since = (datetime.now(timezone.utc) - timedelta(days=a.days)).isoformat()
 def rows(name):
     f = os.path.join(store, name)
     return [r for r in (json.loads(l) for l in open(f) if l.strip()) if r.get("ts", "") >= since] if os.path.exists(f) else []
-fb = rows("feedback.jsonl"); us = rows("usage.jsonl")
+fb = rows("feedback.jsonl"); us = rows("usage.jsonl"); ev = rows("events.jsonl")
+evc = Counter(e.get("type") for e in ev)
+fw = sorted(e["first_word_s"] for e in ev if e.get("type") == "answer" and e.get("first_word_s"))
+p50 = fw[len(fw) // 2] if fw else None; p90 = fw[int(len(fw) * 0.9)] if fw else None
 up = sum(1 for r in fb if r.get("helpful")); down = len(fb) - up
 asked = sum(1 for r in fb if r.get("asked"))
 by_model = Counter(); toks = {}
@@ -22,7 +25,10 @@ lines = [f"# Wingman weekly report · {datetime.now().strftime('%Y-%m-%d')} (las
          "| Metric | Value |", "|---|---|",
          f"| Live sessions | {len(week)} |", f"| Ratings | {len(fb)} (👍 {up} · 👎 {down}) |",
          f"| Helpful rate | {round(100 * up / len(fb)) if fb else '—'}% |", f"| Rated answers to questions asked to you | {asked} |",
-         f"| Model calls | {sum(by_model.values())} |", "", "## Not helpful (fix these)"]
+         f"| Model calls | {sum(by_model.values())} |", "", "## Live behaviour", "| Event | Count |", "|---|---|",
+         f"| 'Asked you' opened the panel | {evc['asked_trigger']} |", f"| Question lines shown / taken | {evc['question_shown']} / {evc['question_taken']} |",
+         f"| Topic pointers shown / opened | {evc['pointer_shown']} / {evc['pointer_opened']} |",
+         f"| Answers (first words p50 / p90) | {evc['answer']} ({p50 if p50 is not None else '—'} s / {p90 if p90 is not None else '—'} s) |", "", "## Not helpful (fix these)"]
 lines += [f"- “{r['q'][:120]}” ({r.get('depth')}) → {r.get('answer', '')[:160]!r}" for r in fb if not r.get("helpful")] or ["- none"]
 lines += ["", "## Usage by model", "| Model | Calls | Tokens in | Tokens out |", "|---|---|---|---|"]
 lines += [f"| {m} | {c} | {toks[m][0]:,} | {toks[m][1]:,} |" for m, c in by_model.most_common()]

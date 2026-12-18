@@ -1160,6 +1160,11 @@ def serve(prof, port, refresh_minutes):
                 try: out = json.dumps(build_recap(ix, body.get("file"))).encode()
                 except Exception as e: out = json.dumps({"error": f"{type(e).__name__}: {str(e)[:150]}"}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/event":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                rec = {"ts": datetime.now(timezone.utc).isoformat(), **{k: body[k] for k in ("type", "kind", "first_word_s", "phase", "detail") if k in body}}
+                with _usage_lock: open(os.path.join(prof.store, "events.jsonl"), "a").write(json.dumps(rec) + "\n")
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(b"{}"); return
             if self.path == "/pointer":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
                 try: out = json.dumps(pointer(ix, body.get("text", ""), body.get("event_id"))).encode()
