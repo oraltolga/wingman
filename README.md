@@ -3,7 +3,7 @@
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wingman-lockup-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="docs/brand/wingman-lockup-light.svg">
-      <img src="docs/brand/wingman-lockup-light.svg" height="52" alt="Wingman by Verluna Lab">
+      <img src="docs/brand/wingman-lockup-light.svg" height="52" alt="Wingman by Verluna Labs">
     </picture>
   </a>
 </p>
@@ -11,7 +11,7 @@
 **A meeting copilot for macOS that never speaks for you.**
 It prepares you before the meeting, gives you the answer when you are asked, and writes your actions after it. Transcription runs on your Mac. Your notes stay on your Mac.
 
-Made by [Verluna Lab](https://verluna.de/wingman) ([verluna.de](https://verluna.de)) · [Install guide](docs/install.md) · [Connections](docs/connections.md) · [Apache-2.0](LICENSE)
+Made by [Verluna Labs](https://verluna.de/wingman) ([verluna.de](https://verluna.de)) · [Install guide](docs/install.md) · [Connections](docs/connections.md) · [Apache-2.0](LICENSE)
 
 <p align="center"><img src="docs/media/wingman-demo.gif" width="720" alt="Wingman: brief, live question, answer, recap"></p>
 
