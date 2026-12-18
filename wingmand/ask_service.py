@@ -954,6 +954,8 @@ def llm_struct(prof, model, system, user, schema, name="result", max_tokens=1200
         if blk.get("type") == "tool_use": return blk["input"]
     return {}
 
+BRIEF_STOP = {"weekly", "meeting", "check", "progress", "workstream", "update", "updates", "review", "planning", "report", "monthly", "biweekly", "daily", "standup",
+              "session", "touch", "point", "initiative", "project", "status", "think", "office", "hours", "catch"}
 def build_brief(ix, event_id=None, model=None):
     prof = ix.prof; has_google = bool((prof.p.get("calendar") or {}).get("google_oauth_file"))
     tok = google_token(prof) if has_google else None
@@ -967,21 +969,46 @@ def build_brief(ix, event_id=None, model=None):
     st_day = start[:10]; lo = (date.fromisoformat(st_day) - timedelta(days=4)).isoformat() if st_day else ""
     qv = ix.embed([f"{title}. {(ev.get('description') or '')[:300]}"], query=True)[0]
     cand = [i for i, x in enumerate(items) if x["source"] == "slack" and lo <= x["date"] <= st_day]
-    cand.sort(key=lambda i: -float(E[i] @ qv)); slack_hits = [items[i] for i in cand[:6]]
+    # meeting-specific words first (e.g. a project name), then only strong matches by meaning; weak matches are noise
+    kw = [w for w in re.findall(r"[a-z0-9]{5,}", title.lower()) if w not in BRIEF_STOP]
+    by_kw = [i for i in cand if any(re.search(rf"\b{re.escape(w)}", items[i]["text"].lower()) for w in kw)]
+    by_kw.sort(key=lambda i: -float(E[i] @ qv))
+    by_sem = sorted((i for i in cand if i not in set(by_kw) and float(E[i] @ qv) >= 0.55), key=lambda i: -float(E[i] @ qv))
+    slack_hits = [items[i] for i in (by_kw[:5] + by_sem)[:6]]
     blob += " " + " ".join(x["text"] for x in slack_hits)
     doc_ids = list(dict.fromkeys(re.findall(r"docs\.google\.com/(?:document|presentation|spreadsheets)/d/([A-Za-z0-9_-]{20,})", blob)))
     parts = []
     for did in (doc_ids[:3] if tok else []):
         try:
-            t, txt, com = gdoc_text(tok, did); parts.append(f"## DOC: {t}\n{txt}\n## OPEN COMMENTS\n" + "\n".join(com))
+            t, txt, com = gdoc_text(tok, did)
+            if not txt.strip():           # not a Google Doc (Slides, Sheets): export it as text through Drive
+                H = {"Authorization": "Bearer " + tok}
+                meta = httpx.get(f"https://www.googleapis.com/drive/v3/files/{did}", params={"fields": "name,mimeType", "supportsAllDrives": "true"}, headers=H, timeout=30).json()
+                mt = "text/csv" if meta.get("mimeType", "").endswith("spreadsheet") else "text/plain"
+                r = httpx.get(f"https://www.googleapis.com/drive/v3/files/{did}/export", params={"mimeType": mt}, headers=H, timeout=60)
+                t, txt = meta.get("name", t), (r.text[:12000] if r.status_code == 200 else "")
+            if not txt.strip(): parts.append(f"## DOC {did}: linked in the invite, but not readable with your account (no access)"); continue
+            parts.append(f"## DOC: {t}\n{txt}\n## OPEN COMMENTS\n" + "\n".join(com))
         except Exception as e: parts.append(f"## DOC {did}: not readable ({type(e).__name__})")
     # Slack posts that link the docs or name the meeting; recent items with these people; last meeting with them
     hits = slack_hits
-    names = [n.split()[0].lower() for n in att if n]
-    prev = sorted({x["group"]: x for x in items if x["source"] == "meeting" and x["date"] < start[:10] and sum(n in x["people"] for n in names) >= max(1, min(3, len(names) // 2))}.values(), key=lambda x: x["date"])[-2:]
-    prev_txt = [x for x in items if x["source"] == "meeting" and x["group"] in {p["group"] for p in prev} and ":s" in x["id"]][:8]
+    # earlier meetings: the same series first (same title), else meetings sharing >= 40% of the attendees (names from emails too, never you)
+    me = (prof.user or "").lower().split()[0] if prof.user else ""
+    names = list(dict.fromkeys(re.split(r"[.\s_-]+", n.lower())[0] for n in att if n))
+    names = [n for n in names if len(n) >= 3 and n != me]
+    norm = lambda t: re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+    groups = {}
+    for x in items:
+        if x["source"] == "meeting" and x["date"] < start[:10]: groups.setdefault(x["group"], x)
+    series = sorted((g for g in groups.values() if norm(g["title"]) == norm(title) and norm(title)), key=lambda x: x["date"])[-2:]
+    def overlap(g): return sum(re.search(rf"\b{re.escape(n)}\b", g["people"] or "") is not None for n in names) / max(1, len(names))
+    others = sorted((g for g in groups.values() if g not in series and overlap(g) >= 0.4), key=lambda x: x["date"])[-(3 - len(series)):] if len(series) < 3 else []
+    prev = series + others
+    order = {g["group"]: k for k, g in enumerate(prev)}
+    prev_txt = sorted((x for x in items if x["source"] == "meeting" and x["group"] in order and (":s" in x["id"] or x["id"].startswith("live:"))), key=lambda x: order[x["group"]])
+    per = {}; prev_txt = [x for x in prev_txt if per.setdefault(x["group"], 0) < 8 and not per.__setitem__(x["group"], per[x["group"]] + 1)]
     ctx = "\n\n".join(parts + ["## SLACK\n" + "\n".join(f"[{x['date']}] {x['text'][:800]}" for x in hits),
-                               "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
+                               "## EARLIER MEETINGS (same series first, then the same people)\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:900]}" for x in prev_txt)])
     pc = ctx_block(prof, ev["id"])
     user_msg = (pc + "\n\n" if pc else "") + f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
     b = None
