@@ -652,7 +652,7 @@ def llm_struct(prof, model, system, user, schema, name="result", max_tokens=1200
         if blk.get("type") == "tool_use": return blk["input"]
     return {}
 
-def build_brief(ix, event_id=None):
+def build_brief(ix, event_id=None, model=None):
     prof = ix.prof; has_google = bool((prof.p.get("calendar") or {}).get("google_oauth_file"))
     tok = google_token(prof) if has_google else None
     ev = find_event(prof, tok, event_id)
@@ -682,7 +682,7 @@ def build_brief(ix, event_id=None):
                                "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
     pc = ctx_block(prof, ev["id"])
     user_msg = (pc + "\n\n" if pc else "") + f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
-    try: b = llm_struct(prof, prof.p.get("models", {}).get("brief", prof.deep_model), BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
+    try: b = llm_struct(prof, model or prof.p.get("models", {}).get("brief", prof.deep_model), BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
     except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}
     b["context"] = [{"file": c["file"], "note": c["note"], "understood": c["understood"], "confirmed": c["confirmed"]} for c in ctx_list(prof, ev["id"])]
     b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
@@ -927,14 +927,14 @@ def serve(prof, port, refresh_minutes):
                 if batch_at and now_local.strftime("%H:%M") >= batch_at and batch_day != now_local.date():
                     batch_day = now_local.date(); end = datetime.now().astimezone().replace(hour=23, minute=59)
                     for e in calendar_events(prof, datetime.now(timezone.utc), end):
-                        if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
+                        if e.get("start", {}).get("dateTime") and len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"], prof.p.get("models", {}).get("brief_batch"))
                 # evening batch: tomorrow's meetings, built the evening before
                 eve_at = prof.p.get("brief_evening_batch", "")
                 if eve_at and now_local.strftime("%H:%M") >= eve_at and eve_day != now_local.date():
                     eve_day = now_local.date()
                     t0 = (datetime.now().astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
                     for e in calendar_events(prof, t0, t0 + timedelta(days=1)):
-                        if len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"])
+                        if len(e.get("attendees", [])) >= int(prof.p.get("brief_min_people", 2)): build_brief(ix, e["id"], prof.p.get("models", {}).get("brief_batch"))
                 # refresh shortly before each meeting
                 ev = find_event(prof, tok, None, within_min=lead + 1)
                 if ev and ev.get("id") not in done:
