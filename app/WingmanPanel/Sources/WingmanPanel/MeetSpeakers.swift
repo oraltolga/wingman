@@ -67,9 +67,60 @@ final class MeetSpeakers {
     while let e = stack.popLast(), n < 300 { n += 1; if classes(e).contains(sel.speaking) { return true }; stack.append(contentsOf: kids(e)) }
     return false
   }
+  // ---- Zoom / Teams: label-based (AXDescription / AXTitle / AXHelp contain a "speaking" word next to a name) ----
+  static let speakingWords = ["is speaking", "speaking", "active speaker", "spricht", "sprecher", "parle", "habla", "sta parlando"]
+  private func appElement(_ bundles: [String]) -> AXUIElement? {
+    for b in bundles { if let a = NSRunningApplication.runningApplications(withBundleIdentifier: b).first { return AXUIElementCreateApplication(a.processIdentifier) } }
+    return nil
+  }
+  private func labelSpeaker(_ app: AXUIElement) -> String? {
+    var stack = (ax(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []; var n = 0
+    while let e = stack.popLast(), n < 6000 {
+      n += 1
+      for a in [kAXDescriptionAttribute, kAXTitleAttribute, kAXHelpAttribute, kAXValueAttribute] {
+        guard let s = ax(e, a) as? String, s.count < 160 else { continue }
+        let l = s.lowercased()
+        if let w = Self.speakingWords.first(where: { l.contains($0) }) {
+          // "Laura Thierman, speaking" / "Laura Thierman is speaking" / "Speaking: Laura"
+          var name = s.replacingOccurrences(of: w, with: "", options: .caseInsensitive)
+          name = name.components(separatedBy: CharacterSet(charactersIn: ",;:()|·")).map { $0.trimmingCharacters(in: .whitespaces) }.first { $0.count >= 2 && $0.count <= 40 } ?? ""
+          if !name.isEmpty && !["you", "du", "sie"].contains(name.lowercased()) { return name }
+        }
+      }
+      stack.append(contentsOf: kids(e))
+    }
+    return nil
+  }
+  static let zoomIds = ["us.zoom.xos"], teamsIds = ["com.microsoft.teams2", "com.microsoft.teams"]
+  private func otherAppsSpeaker() -> String {
+    for ids in [Self.teamsIds, Self.zoomIds] { if let app = appElement(ids), let n = labelSpeaker(app) { return n } }
+    return ""
+  }
+  // calibration: dump the AX tree of Zoom / Teams / Chrome windows to a JSON file (no audio, local only)
+  func dump(to dir: String) -> String {
+    var out: [[String: Any]] = []
+    func walk(_ e: AXUIElement, _ depth: Int, _ budget: inout Int) {
+      guard budget > 0, depth < 40 else { return }; budget -= 1
+      var rec: [String: Any] = ["d": depth]
+      for a in [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, kAXValueAttribute, "AXDOMClassList", "AXIdentifier"] {
+        if let v = ax(e, a) { rec[a] = v is String ? v : String(describing: v).prefix(200) } }
+      out.append(rec); for k in kids(e) { walk(k, depth + 1, &budget) }
+    }
+    for ids in [Self.teamsIds, Self.zoomIds, ["com.google.Chrome"]] {
+      guard let app = appElement(ids) else { continue }
+      AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+      var budget = 15000
+      for w in (ax(app, kAXWindowsAttribute) as? [AXUIElement]) ?? [] { out.append(["app": ids[0]]); walk(w, 0, &budget) }
+    }
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let f = dir + "/ax-sample-\(Int(Date().timeIntervalSince1970)).json"
+    if let d = try? JSONSerialization.data(withJSONObject: out, options: []) { FileManager.default.createFile(atPath: f, contents: d) }
+    return f
+  }
   private func tick() {
     if tiles.isEmpty || Date().timeIntervalSince(lastScan) > 5 { scanTiles() }
-    let who = tiles.first(where: speaking).map(name) ?? ""
+    var who = tiles.first(where: speaking).map(name) ?? ""
+    if who.isEmpty && tiles.isEmpty { who = otherAppsSpeaker() }
     if who != current { current = who; events.append((Date().addingTimeInterval(-lag), who)); if events.count > 2000 { events.removeFirst(500) }; onChange?(who) }
   }
   // the name that overlaps [a, b] the most ("" = unknown)

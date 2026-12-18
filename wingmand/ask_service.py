@@ -203,7 +203,89 @@ def src_wingman_live(prof, cfg, since):
                             group=f"live:{f}", people=names, n_people=(b or {}).get("attendees", 0) or 0, url=None))
     return out
 
-SOURCES = {"wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
+def src_gdrive(prof, cfg, since):
+    """Google Docs/Slides/Sheets you modified since `since` (Drive API, Google OAuth file in the profile)."""
+    tok = google_token(prof); H = {"Authorization": "Bearer " + tok}; out = []; page = None
+    mimes = {"application/vnd.google-apps.document": "text/plain", "application/vnd.google-apps.presentation": "text/plain", "application/vnd.google-apps.spreadsheet": "text/csv"}
+    q = f"modifiedTime > '{since}T00:00:00' and trashed = false and (" + " or ".join(f"mimeType = '{m}'" for m in mimes) + ")"
+    n = 0
+    while n < int(cfg.get("max_files", 150)):
+        p = {"q": q, "pageSize": 100, "orderBy": "modifiedTime desc", "fields": "nextPageToken,files(id,name,mimeType,modifiedTime,webViewLink,owners(displayName),lastModifyingUser(displayName))",
+             "includeItemsFromAllDrives": "true", "supportsAllDrives": "true", "corpora": "allDrives"}
+        if page: p["pageToken"] = page
+        j = httpx.get("https://www.googleapis.com/drive/v3/files", headers=H, params=p, timeout=40).json()
+        for f in j.get("files", []):
+            n += 1
+            if n > int(cfg.get("max_files", 150)): break
+            try:
+                r = httpx.get(f"https://www.googleapis.com/drive/v3/files/{f['id']}/export", headers=H, params={"mimeType": mimes[f["mimeType"]]}, timeout=60)
+                if r.status_code != 200: continue
+                txt = r.text[:12000]
+            except Exception: continue
+            d = f["modifiedTime"][:10]; who = (f.get("lastModifyingUser") or {}).get("displayName", "")
+            for k in range(0, max(1, len(txt)), 2000):
+                out.append(dict(id=f"gdrive:{f['id']}:{k}", source="drive", date=d, title=f["name"], head=f"Drive · {f['name']} ({d})",
+                                text=txt[k:k + 2200], group=f"gdrive:{f['id']}", people=who.lower(), n_people=0, url=f.get("webViewLink")))
+        page = j.get("nextPageToken")
+        if not page: break
+    return out
+
+def src_confluence(prof, cfg, since):
+    """Confluence pages you created, contributed to or watch, modified since `since`."""
+    from bs4 import BeautifulSoup
+    site = cfg.get("site") or (prof.p.get("sources", {}).get("jira") or {}).get("site"); auth = jira_auth(cfg if (cfg.get("token") or cfg.get("cred_file")) else (prof.p.get("sources", {}).get("jira") or {}))
+    H = {"Authorization": "Basic " + auth, "Accept": "application/json"}; out = []; start = 0
+    cql = f'(creator = currentUser() OR contributor = currentUser() OR watcher = currentUser()) AND type = page AND lastmodified >= "{since}"'
+    while start < int(cfg.get("max_pages", 200)):
+        j = httpx.get(f"https://{site}/wiki/rest/api/content/search", headers=H, timeout=60,
+                      params={"cql": cql, "limit": 50, "start": start, "expand": "body.storage,version,space"}).json()
+        res = j.get("results", [])
+        for pg in res:
+            body = BeautifulSoup((pg.get("body", {}).get("storage", {}) or {}).get("value", ""), "html.parser").get_text("\n", strip=True)[:12000]
+            d = (pg.get("version") or {}).get("when", "")[:10]; title = pg.get("title", ""); url = f"https://{site}/wiki" + (pg.get("_links") or {}).get("webui", "")
+            for k in range(0, max(1, len(body)), 2000):
+                out.append(dict(id=f"confluence:{pg['id']}:{k}", source="confluence", date=d, title=title, head=f"Confluence · {title} ({d})",
+                                text=body[k:k + 2200], group=f"confluence:{pg['id']}", people=((pg.get("version") or {}).get("by") or {}).get("displayName", "").lower(), n_people=0, url=url))
+        if len(res) < 50: break
+        start += 50
+    return out
+
+def src_gmail(prof, cfg, since):
+    """Your Gmail threads since `since` (read-only), without promotions/social. Opt-in."""
+    import base64 as b64
+    tok = google_token(prof); H = {"Authorization": "Bearer " + tok}; out = []; page = None; n = 0
+    q = f"after:{since.replace('-', '/')} -category:promotions -category:social -in:spam"
+    while n < int(cfg.get("max_threads", 300)):
+        p = {"q": q, "maxResults": 100}
+        if page: p["pageToken"] = page
+        j = httpx.get("https://gmail.googleapis.com/gmail/v1/users/me/threads", headers=H, params=p, timeout=40).json()
+        for t in j.get("threads", []):
+            n += 1
+            if n > int(cfg.get("max_threads", 300)): break
+            th = httpx.get(f"https://gmail.googleapis.com/gmail/v1/users/me/threads/{t['id']}", headers=H, params={"format": "full"}, timeout=40).json()
+            msgs = th.get("messages", []); parts = []; subj = ""; d = ""; ppl = set()
+            for m in msgs[-6:]:
+                hd = {h["name"].lower(): h["value"] for h in m.get("payload", {}).get("headers", [])}
+                subj = subj or hd.get("subject", ""); d = datetime.fromtimestamp(int(m.get("internalDate", "0")) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
+                frm = hd.get("from", ""); ppl.add(frm.lower())
+                def walk(pl):
+                    if pl.get("mimeType") == "text/plain" and pl.get("body", {}).get("data"): return b64.urlsafe_b64decode(pl["body"]["data"] + "==").decode(errors="ignore")
+                    for c in pl.get("parts", []) or []:
+                        x = walk(c)
+                        if x: return x
+                    return ""
+                body = walk(m.get("payload", {})) or m.get("snippet", "")
+                body = "\n".join(l for l in body.splitlines() if not l.startswith(">"))[:1500]
+                parts.append(f"{frm}: {body}")
+            if not parts: continue
+            out.append(dict(id=f"gmail:{t['id']}", source="gmail", date=d, title=f"Email · {subj[:80]}", head=f"Email · {subj[:80]} ({d})",
+                            text="\n".join(parts)[:3000], group=f"gmail:{t['id']}", people=" ".join(ppl), n_people=len(ppl),
+                            url=f"https://mail.google.com/mail/u/0/#all/{t['id']}"))
+        page = j.get("nextPageToken")
+        if not page: break
+    return out
+
+SOURCES = {"gdrive": src_gdrive, "confluence": src_confluence, "gmail": src_gmail, "wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
 
 # ---------- index ----------
 TOK = re.compile(r"[a-z0-9]+(?:-[0-9]+)?")
@@ -255,7 +337,7 @@ class Index:
                 self.status["errors"][name] = f"{type(e).__name__}: {e}"[:300]; continue
             self.status["errors"].pop(name, None)
             have = dict(self.db.execute("select id, hash from items where id like ?", ("live:%",))) if name == "wingman_live" else \
-                   dict(self.db.execute("select id, hash from items where source in (?,?)", ("meeting" if name == "granola_archive" else name, name)))
+                   dict(self.db.execute("select id, hash from items where source in (?,?)", ({"granola_archive": "meeting", "gdrive": "drive"}.get(name, name), name)))
             new = []
             for it in {x["id"]: x for x in items}.values():
                 h = hashlib.sha1((it["head"] + it["text"]).encode()).hexdigest()
@@ -301,9 +383,9 @@ class Index:
         return s / (s.max() or 1)
 
 # ---------- ask ----------
-PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab). Today is {today}.
+PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab, drive docs, confluence, email). Today is {today}.
 Return JSON: {{"people":[first names, excluding {user}],"after":"YYYY-MM-DD|null","before":"YYYY-MM-DD|null",
-"sources":[subset of "meeting","slack","jira","gitlab" the question restricts to; empty = all],
+"sources":[subset of "meeting","slack","jira","gitlab","drive","confluence","gmail" the question restricts to; empty = all],
 "intent":"when|latest|status|decision|summary|list|other","search":"<key terms>"}}
 "when" = asks when/how often. "latest" = last time / last meeting / most recent. "list" = asks which/what items."""
 ANSWER = """You are Wingman, answering {user}'s question from their work memory. Use ONLY the sources.
@@ -814,6 +896,10 @@ CONNECTORS = {
            "help": "id.atlassian.com → Security → API tokens → Create."},
   "gitlab": {"label": "GitLab", "fields": [["host", "Host (default https://gitlab.com)", False], ["username", "Your username", False], ["token", "Personal access token (read_api)", True]],
              "help": "GitLab → Preferences → Access tokens → scope read_api."},
+  "confluence": {"label": "Confluence", "fields": [["site", "Site (e.g. yourco.atlassian.net)", False], ["email", "Your Atlassian email", False], ["token", "API token", True]],
+                 "help": "Uses the same Atlassian API token as Jira. Leave empty to reuse the Jira connection."},
+  "gdrive": {"label": "Google Drive", "fields": [], "help": "Uses the Google connection (OAuth file in the profile)."},
+  "gmail": {"label": "Gmail (opt-in)", "fields": [], "help": "Uses the Google connection. Off by default: email is the most sensitive source."},
   "granola": {"label": "Granola", "fields": [["key", "API key", True]], "help": "Granola → Settings → API → create key. Wingman keeps a local copy of your notes + transcripts."},
   "anthropic": {"label": "Claude (model)", "fields": [["key", "API key (sk-ant-…)", True]], "help": "console.anthropic.com → API keys."},
 }
@@ -823,7 +909,8 @@ def _cfg_for(prof, cid):
     if cid == "calendar_google": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("google_oauth_file") else None
     if cid == "anthropic": return prof.p.get("models") if (prof.p.get("models") or {}).get("provider") == "anthropic" else None
     if cid == "granola": return prof.p.get("granola") or ({"key_file": prof.p["granola_key_file"]} if prof.p.get("granola_key_file") else None)
-    return (prof.p.get("sources") or {}).get(cid)
+    c = (prof.p.get("sources") or {}).get(cid)
+    return None if (c is not None and c.get("enabled") is False) else c
 
 def check_connection(prof, cid):
     cfg = _cfg_for(prof, cid); t0 = time.time()
@@ -839,6 +926,15 @@ def check_connection(prof, cid):
             r = httpx.get(f"https://{site}/rest/api/3/myself", headers={"Authorization": "Basic " + jira_auth(cfg)}, timeout=20)
             if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
         elif cid == "gitlab": gitlab_get(cfg, "user")
+        elif cid in ("gdrive", "gmail"):
+            u = "https://www.googleapis.com/drive/v3/about?fields=user" if cid == "gdrive" else "https://gmail.googleapis.com/gmail/v1/users/me/profile"
+            r = httpx.get(u, headers={"Authorization": "Bearer " + google_token(prof)}, timeout=20)
+            if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
+        elif cid == "confluence":
+            jc = cfg if cfg.get("token") or cfg.get("cred_file") else (prof.p.get("sources", {}).get("jira") or {})
+            site = cfg.get("site") or jc.get("site", "")
+            r = httpx.get(f"https://{site}/wiki/rest/api/space", params={"limit": 1}, headers={"Authorization": "Basic " + jira_auth(jc)}, timeout=20)
+            if r.status_code != 200: raise RuntimeError(f"HTTP {r.status_code}")
         elif cid == "granola":
             key = read_var(cfg["key"], "GRANOLA_API_KEY") if cfg.get("key") else (read_var(prof.p["granola_key_file"], prof.p.get("granola_key_var", "GRANOLA_API_KEY")) if prof.p.get("granola_key_file") else None)
             if key:
@@ -856,7 +952,7 @@ def check_connection(prof, cid):
 def connections(prof, refresh=False):
     out = []
     ids = ["calendar_google"] if (prof.p.get("calendar") or {}).get("google_oauth_file") else ["calendar_ical"]
-    ids += ["slack", "jira", "gitlab", "granola", "anthropic"]
+    ids += ["slack", "jira", "confluence", "gitlab", "gdrive", "gmail", "granola", "anthropic"]
     for cid in ids:
         st = check_connection(prof, cid) if refresh or cid not in _health else _health[cid]
         meta = CONNECTORS.get(cid, {"label": "Calendar (Google)", "fields": [], "help": "Connected through a Google OAuth file in the profile."})
@@ -886,12 +982,13 @@ def connect(prof, cid, values):
         prof.p["granola"] = {"key": cfg.get("key")}
     else:
         if cid == "slack" and cfg.get("channels"): cfg["channels"] = [c.strip() for c in cfg["channels"].split(",") if c.strip()]
-        prof.p.setdefault("sources", {})[cid] = {**(prof.p.get("sources", {}).get(cid) or {}), **cfg}
+        prof.p.setdefault("sources", {})[cid] = {**(prof.p.get("sources", {}).get(cid) or {}), **cfg, "enabled": True}
     save_profile(prof); return check_connection(prof, cid)
 
 def disconnect(prof, cid):
     if cid in ("calendar_ical", "calendar_google"): prof.p.pop("calendar", None)
     elif cid == "granola": prof.p.pop("granola", None)
+    elif cid == "gmail" and (prof.p.get("sources") or {}).get("gmail") is not None: prof.p["sources"]["gmail"]["enabled"] = False
     elif cid != "anthropic": (prof.p.get("sources") or {}).pop(cid, None)
     name = prof.p.get("name", "default")
     for f, _l, secret in CONNECTORS.get(cid, {}).get("fields", []):

@@ -391,6 +391,8 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
     let lm = NSMenuItem(title: "When a meeting starts", action: nil, keyEquivalent: ""); lm.submenu = listenModeMenu; rebuildListenMode(); menu.addItem(lm)
     if profiles.count > 1 { let pm = NSMenuItem(title: "Profile", action: nil, keyEquivalent: ""); pm.submenu = profileMenu; rebuildProfileMenu(); menu.addItem(pm) }
     menu.addItem(.separator()); menu.addItem(healthItem); attentionItem.target = self; menu.addItem(attentionItem)
+    let cal = NSMenuItem(title: "Record speaker sample (during a call)", action: #selector(recordSpeakerSample), keyEquivalent: ""); cal.target = self
+    menu.addItem(.separator()); menu.addItem(cal)
     let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
     menu.addItem(.separator()); menu.addItem(st)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
@@ -408,6 +410,12 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   @objc func pickScreen(_ s: NSMenuItem) { screenChoice = (s.representedObject as? String) ?? "mouse"; rebuildScreenMenu(); if panel.isVisible { place() } }
   @objc func menuOpen() { hotkey() }
   @objc func menuQuit() { NSApp.terminate(nil) }
+  @objc func recordSpeakerSample() {
+    guard MeetSpeakers.trusted(prompt: true) else { listenStatus.title = "Listen: allow Accessibility for Wingman first"; return }
+    let dir = (ListenConfig.load().store as NSString).expandingTildeInPath + "/ax-samples"
+    var files: [String] = []
+    for i in 0..<5 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2) { files.append(self.listener.meet.dump(to: dir)); if files.count == 5 { self.listenStatus.title = "Listen: speaker sample saved (\(files.count) snapshots)" } } }
+  }
   @objc func menuSettings() { m.manual = false; live.showBrief = false; conns.port = m.port; conns.load(); withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
   func refreshHealth() {
     // connection attention across all profiles (shown in the menu + menu bar icon)
