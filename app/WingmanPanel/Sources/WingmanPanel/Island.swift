@@ -36,7 +36,7 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var phase: Phase = .idle
   @Published var level: Double = 0
   @Published var bank: Double = 0
-  @Published var ghost = ""
+  @Published var ghost = ""; @Published var ghostKind = "question"; var ghostDetail = ""
   @Published var folded = ""
   @Published var startedAt: Date?
   @Published var cmdHeld = false
@@ -151,7 +151,7 @@ struct IslandView: View {
         }
       }
       if live.phase == .ghost {
-        (Text("Question: ").foregroundColor(C2) + Text("“\(live.ghost)”").foregroundColor(C1).fontWeight(.medium))
+        (Text(live.ghostKind == "question" ? "Question: " : "Topic: ").foregroundColor(C2) + Text(live.ghostKind == "question" ? "“\(live.ghost)”" : live.ghost).foregroundColor(C1).fontWeight(.medium))
           .font(.system(size: 13)).lineLimit(1).truncationMode(.tail).frame(maxWidth: 460, alignment: .leading)
           .transition(.asymmetric(insertion: .offset(x: -10).combined(with: .opacity), removal: .opacity))
       }
@@ -176,7 +176,7 @@ struct IslandView: View {
     case .idle: if sheetOpen { Hint(k: "esc", l: "close") } else { Hint(k: "⌥Space", l: "open") }
     case .pre: if !live.started.isEmpty { HStack(spacing: 10) { Hint(k: "⌥Space", l: "listen"); Hint(k: "esc", l: "not now") } } else if live.showBrief { HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "↩", l: "start listening") } } else { Hint(k: "⌥Space", l: "brief") }
     case .listening: Hint(k: "⌥Space", l: "ask")
-    case .ghost: Hint(k: "⌥Space", l: "take it")
+    case .ghost: Hint(k: "⌥Space", l: live.ghostKind == "question" ? "take it" : "open")
     case .asked: HStack(spacing: 10) { Hint(k: "esc", l: "close"); Hint(k: "⌘", l: "shortcuts") }
     case .folded: Hint(k: "⌥Space", l: "expand")
     case .landed: EmptyView()

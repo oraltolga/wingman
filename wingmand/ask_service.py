@@ -902,6 +902,37 @@ def save_profile(prof):
     pf = os.path.expanduser(PROFILE_PATH); tmp = pf + ".tmp"
     json.dump(prof.p, open(tmp, "w"), indent=1); os.replace(tmp, pf)
 
+# ---------- topic pointers from the brief (prepared meetings) ----------
+PTR = """You watch a live meeting for {user}. Below are items from {user}'s brief for this meeting.
+Judge ONLY the latest line. Pick an item only if the latest line is clearly about that item's topic, so showing it to {user} now helps. Loose overlap is not enough. Most lines are "none".
+Reply JSON only: {{"item": <index>|"none", "confidence": 0.0-1.0}}"""
+def brief_items(b):
+    out = []
+    for r in b.get("raise", []) or []: out.append({"kind": "raise", "title": r.get("point", ""), "detail": r.get("comment", ""), "why": r.get("why", "")})
+    for q in b.get("likely_questions", []) or []: out.append({"kind": "question", "title": q.get("q", ""), "detail": q.get("say", ""), "why": ""})
+    for t in b.get("open_threads", []) or []: out.append({"kind": "thread", "title": t[:90], "detail": t, "why": ""})
+    return out
+def pointer(ix, text, event_id=None):
+    prof = ix.prof
+    b = None
+    if event_id:
+        if re.fullmatch(r"[A-Za-z0-9_@.\-]+", event_id):
+            f = os.path.join(prof.store, "briefs", event_id + ".json")
+            if os.path.exists(f): b = json.load(open(f))
+    b = b or latest_brief(prof)
+    if not b: return {"item": None}
+    items = brief_items(b)
+    if not items or len(text.split()) < 6: return {"item": None}
+    E = ix.embed([i["title"] + ". " + i["detail"][:300] for i in items]); qv = ix.embed([text], query=True)[0]
+    sims = E @ qv; top = [int(i) for i in np.argsort(-sims)[:4]]
+    cands = "\\n".join(f"[{k}] ({items[i]['kind']}) {items[i]['title']}" for k, i in enumerate(top))
+    raw = llm(prof, prof.parse_model, PTR.format(user=prof.user), f"LATEST LINE: {text}\\n\\nITEMS:\\n{cands}", json_mode=True, kind="pointer")
+    try: j = json.loads(raw)
+    except Exception: return {"item": None}
+    k = j.get("item"); c = float(j.get("confidence", 0) or 0)
+    if not isinstance(k, int) or not 0 <= k < len(top) or c < 0.8: return {"item": None, "confidence": c}
+    it = items[top[k]]; return {"item": it, "confidence": c, "event_id": b.get("event_id")}
+
 # ---------- server ----------
 def serve(prof, port, refresh_minutes):
     ix = Index(prof); _ix_ref["ix"] = ix
@@ -1031,6 +1062,11 @@ def serve(prof, port, refresh_minutes):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
                 try: out = json.dumps(build_recap(ix, body.get("file"))).encode()
                 except Exception as e: out = json.dumps({"error": f"{type(e).__name__}: {str(e)[:150]}"}).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
+            if self.path == "/pointer":
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                try: out = json.dumps(pointer(ix, body.get("text", ""), body.get("event_id"))).encode()
+                except Exception as e: out = json.dumps({"item": None, "error": str(e)[:120]}).encode()
                 self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(out); return
             if self.path == "/next":
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")

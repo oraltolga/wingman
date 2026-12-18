@@ -254,17 +254,38 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
   func onMeetingLine(_ speaker: String, _ text: String) {
     guard speaker == "others" else { return }
     let s = askedScore(text)
+    if s < 0.5 { checkPointer(text) }
     if s >= 0.8, Date().timeIntervalSince(lastTrigger) > 8 {   // a new strong question replaces the current one
       lastTrigger = Date(); live.doBank(14)
       m.question = text; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false
       set(.asked); surface(key: false)
       if let p = preparedMatch(text) { m.show(text, p.say, []); m.status = "prepared in the brief · instant"; afterAnswer() } else { m.ask() }
     } else if s >= 0.5, live.phase == .listening {
-      live.doBank(9); withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
+      live.doBank(9); live.ghostKind = "question"; withAnimation(live.spring()) { live.ghost = text; live.phase = .ghost }
       ghostTimer?.invalidate(); ghostTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
     }
   }
-  func takeGhost() { ghostTimer?.invalidate(); m.question = live.ghost; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false; set(.asked); surface(key: true); m.ask() }
+  // topic pointers (only when a brief exists): one per item per meeting, high confidence only
+  var shownPointers: Set<String> = []
+  func checkPointer(_ text: String) {
+    guard live.phase == .listening, live.brief != nil, text.split(separator: " ").count >= 6 else { return }
+    var req = URLRequest(url: URL(string: "http://127.0.0.1:\(m.port)/pointer")!); req.httpMethod = "POST"; req.timeoutInterval = 10
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = try? JSONSerialization.data(withJSONObject: ["text": text, "event_id": live.brief?.event_id ?? ""])
+    URLSession.shared.dataTask(with: req) { d, _, _ in
+      guard let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let it = j["item"] as? [String: Any],
+            let title = it["title"] as? String, let detail = it["detail"] as? String else { return }
+      DispatchQueue.main.async {
+        guard self.live.phase == .listening, !self.shownPointers.contains(title) else { return }
+        self.shownPointers.insert(title); self.live.doBank(6); self.live.ghostKind = "topic"; self.live.ghostDetail = detail
+        withAnimation(self.live.spring()) { self.live.ghost = title; self.live.phase = .ghost }
+        self.ghostTimer?.invalidate(); self.ghostTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { _ in MainActor.assumeIsolated { if self.live.phase == .ghost { self.set(.listening) } } }
+      }
+    }.resume()
+  }
+  func takeGhost() {
+    if live.ghostKind == "topic" { ghostTimer?.invalidate(); m.depth = "say"; m.asked = false; m.manual = false; m.show(live.ghost, live.ghostDetail, []); m.status = "from your brief · instant"; set(.asked); surface(key: true); return }
+    ghostTimer?.invalidate(); m.question = live.ghost; m.depth = "say"; m.live = true; m.asked = true; live.nextQ = ""; live.nextReady = false; set(.asked); surface(key: true); m.ask() }
   func onSpeechStart(_ speaker: String) {
     guard speaker == "me", live.phase == .asked, m.asked, !m.answer.isEmpty, !m.manual else { return }
     let firstLine = m.answer.replacingOccurrences(of: "• ", with: "").components(separatedBy: CharacterSet(charactersIn: ".\n")).first ?? ""
@@ -311,7 +332,7 @@ final class KeyPanel: NSPanel { override var canBecomeKey: Bool { true } }
         DispatchQueue.main.async { withAnimation(self.live.spring()) { self.live.recap = r; self.live.recapping = false } }
       }.resume()
     } else {
-      listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date(); live.showBrief = false
+      listenItem.title = "Stop listening"; m.live = true; live.log = []; live.startedAt = Date(); live.showBrief = false; shownPointers = []
       if let p = profiles.first(where: { $0.name == live.profile }) { listener.profile = p }
       set(.listening); surface(key: false)
       Task { await listener.start() }
