@@ -976,12 +976,21 @@ def build_brief(ix, event_id=None, model=None):
                                "## LAST MEETINGS WITH THESE PEOPLE\n" + "\n".join(f"[{x['date']} {x['title']}] {x['text'][:700]}" for x in prev_txt)])
     pc = ctx_block(prof, ev["id"])
     user_msg = (pc + "\n\n" if pc else "") + f"MEETING: {title}\nSTART: {start}\nATTENDEES ({len(att)}): {', '.join(att[:20])}\nDESCRIPTION: {(ev.get('description') or '')[:1500]}\n\n{ctx[:40000]}"
-    try: b = llm_struct(prof, model or prof.p.get("models", {}).get("brief", prof.deep_model), BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief")
-    except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}
+    b = None
+    for attempt in range(3):          # transient network errors (Wi-Fi after wake, sleep mid-call): retry with a short wait
+        try: b = llm_struct(prof, model or prof.p.get("models", {}).get("brief", prof.deep_model), BRIEF.format(user=prof.user, role=prof.p.get("user_role", "")), user_msg, BRIEF_SCHEMA, "brief"); break
+        except (httpx.TransportError, httpx.TimeoutException) as e:
+            b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}; time.sleep(10 * (attempt + 1))
+        except Exception as e: b = {"error": f"brief failed: {type(e).__name__}: {str(e)[:150]}"}; break
     b["context"] = [{"file": c["file"], "note": c["note"], "understood": c["understood"], "confirmed": c["confirmed"]} for c in ctx_list(prof, ev["id"])]
     b.update({"event_id": ev["id"], "title": title, "start": start, "attendees": len(att), "docs": doc_ids, "built_at": datetime.now(timezone.utc).isoformat()})
-    d = os.path.join(prof.store, "briefs"); os.makedirs(d, exist_ok=True)
-    json.dump(b, open(os.path.join(d, ev["id"] + ".json"), "w"), indent=1)
+    d = os.path.join(prof.store, "briefs"); os.makedirs(d, exist_ok=True); p = os.path.join(d, ev["id"] + ".json")
+    if b.get("error") and os.path.exists(p):          # a failed refresh never replaces a good brief
+        try:
+            old = json.load(open(p))
+            if not old.get("error"): return old
+        except Exception: pass
+    json.dump(b, open(p, "w"), indent=1)
     return b
 
 def latest_brief(prof):
@@ -1311,9 +1320,28 @@ def serve(prof, port, refresh_minutes):
             except Exception as e: ix.status["errors"]["refresh"] = str(e)[:300]
             time.sleep(refresh_minutes * 60)
     threading.Thread(target=loop, daemon=True).start()
+    def brief_ok(eid):
+        p = os.path.join(prof.store, "briefs", f"{eid}.json")
+        try: return os.path.exists(p) and not json.load(open(p)).get("error")
+        except Exception: return False
+
     def brief_loop():
-        done = set(); batch_day = None; eve_day = None
+        done = set(); batch_day = None; eve_day = None; tried = {}; last_tick = time.time(); last_catch = 0
         while True:
+            # catch-up: after a wake (gap in the loop) or every 5 min, (re)build missing or failed briefs for the next 12 h.
+            # A failed brief (network down, Mac asleep mid-call) is retried every 5 min instead of never.
+            woke = time.time() - last_tick > 180; last_tick = time.time()
+            if woke or time.time() - last_catch > 300:
+                last_catch = time.time()
+                try:
+                    if woke: time.sleep(20)          # let the network come back first
+                    now_u = datetime.now(timezone.utc)
+                    for e in calendar_events(prof, now_u, now_u + timedelta(hours=12)):
+                        eid = e.get("id")
+                        if not eid or len(e.get("attendees", [])) < int(prof.p.get("brief_min_people", 2)) or brief_ok(eid): continue
+                        if time.time() - tried.get(eid, 0) < 300: continue
+                        tried[eid] = time.time(); build_brief(ix, eid, prof.p.get("models", {}).get("brief_batch"))
+                except Exception as e: ix.status["errors"]["brief"] = str(e)[:200]
             lead = int(prof.p.get("brief_lead_min", 10)); batch_at = prof.p.get("brief_morning_batch", "08:00")
             try:
                 tok = google_token(prof) if (prof.p.get("calendar") or {}).get("google_oauth_file") else None; now_local = datetime.now()
