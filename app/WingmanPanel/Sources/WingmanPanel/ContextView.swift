@@ -64,33 +64,33 @@ struct ContextView: View {
         Spacer()
         if let m = c.pick { Text(c.meetings.first(where: { $0.key == m.key })?.port == "8788" ? "PERSONAL" : "WORK").font(.system(size: 9.5, weight: .semibold)).kerning(1.2).foregroundColor(C3)
           .padding(.horizontal, 6).padding(.vertical, 2).overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.white.opacity(0.10))) }
-      }.padding(10).background(Color(white: 0.09)).clipShape(RoundedRectangle(cornerRadius: 9))
+      }.padding(10).background(BG_PANE).clipShape(RoundedRectangle(cornerRadius: 9))
       if c.result == nil {
         Text("MEETING").font(.system(size: 10, weight: .semibold)).kerning(1.4).foregroundColor(C4)
         Menu {
           ForEach(c.meetings, id: \.key) { m in Button("\(whenText(m))   \(m.title)") { c.pick = m } }
         } label: { Text(c.pick.map { "\(whenText($0))   \($0.title)" } ?? "No upcoming meetings").foregroundColor(C1).lineLimit(1) }
-        .menuStyle(.borderlessButton).font(.system(size: 13)).padding(10).background(Color(white: 0.09)).clipShape(RoundedRectangle(cornerRadius: 9))
+        .menuStyle(.borderlessButton).font(.system(size: 13)).padding(10).background(BG_PANE).clipShape(RoundedRectangle(cornerRadius: 9))
         Text("A SHORT NOTE · HOW SHOULD WINGMAN USE IT?").font(.system(size: 10, weight: .semibold)).kerning(1.4).foregroundColor(C4)
         TextField("", text: $c.note, prompt: Text("e.g. my CV, use it for experience questions").foregroundColor(C3), axis: .vertical)
-          .textFieldStyle(.plain).font(.system(size: 13)).foregroundColor(C1).lineLimit(2...4).padding(10).background(Color(white: 0.09)).clipShape(RoundedRectangle(cornerRadius: 9))
+          .textFieldStyle(.plain).font(.system(size: 13)).foregroundColor(C1).lineLimit(2...4).padding(10).background(BG_PANE).clipShape(RoundedRectangle(cornerRadius: 9))
           .onSubmit { c.add() }
         HStack {
           if c.busy { ProgressView().controlSize(.small).scaleEffect(0.7); Text("Reading the file…").font(.system(size: 12)).foregroundColor(C3) }
           if !c.error.isEmpty { Text(c.error).font(.system(size: 12)).foregroundColor(C3) }
           Spacer()
           Button(action: { c.add() }) { HStack(spacing: 6) { Text("Add"); Kbd(k: "↩") }.font(.system(size: 12.5, weight: .medium)).foregroundColor(C1)
-            .padding(.horizontal, 12).padding(.vertical, 5).background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }
+            .padding(.horizontal, 12).padding(.vertical, 5).background(BG_ACTIVE).clipShape(RoundedRectangle(cornerRadius: 8)) }
             .buttonStyle(.plain).focusable(false).disabled(c.busy || c.pick == nil)
         }
       } else if let r = c.result {
         Text("I UNDERSTOOD").font(.system(size: 10, weight: .semibold)).kerning(1.4).foregroundColor(C4)
         if c.editing {
           TextEditor(text: $c.edited).font(.system(size: 13.5)).foregroundColor(C1).scrollContentBackground(.hidden).frame(height: 80)
-            .padding(8).background(Color(white: 0.09)).clipShape(RoundedRectangle(cornerRadius: 9))
+            .padding(8).background(BG_PANE).clipShape(RoundedRectangle(cornerRadius: 9))
         } else {
           Text(c.edited).font(.system(size: 14)).foregroundColor(C1).lineSpacing(2.5).padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(white: 0.125)).clipShape(RoundedRectangle(cornerRadius: 11))
+            .background(BG_RAISED).clipShape(RoundedRectangle(cornerRadius: 11))
         }
         if let kp = r.key_points, !kp.isEmpty {
           Text("KEY POINTS").font(.system(size: 10, weight: .semibold)).kerning(1.4).foregroundColor(C4)
@@ -105,14 +105,14 @@ struct ContextView: View {
             Button(action: { c.editing.toggle() }) { Text(c.editing ? "Done editing" : "Edit").font(.system(size: 12.5)).foregroundColor(C2).padding(.horizontal, 10).padding(.vertical, 5)
               .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.10))) }.buttonStyle(.plain).focusable(false)
             Button(action: { c.editing = false; c.confirm() }) { HStack(spacing: 6) { Image(systemName: "checkmark"); Text("Correct"); Kbd(k: "⌘↩") }.font(.system(size: 12.5, weight: .medium)).foregroundColor(C1)
-              .padding(.horizontal, 12).padding(.vertical, 5).background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }
+              .padding(.horizontal, 12).padding(.vertical, 5).background(BG_ACTIVE).clipShape(RoundedRectangle(cornerRadius: 8)) }
               .buttonStyle(.plain).focusable(false).keyboardShortcut(.return, modifiers: .command)
           } else { Button("Close", action: close).buttonStyle(.plain).focusable(false).font(.system(size: 12.5)).foregroundColor(C2) }
         }
       }
     }
     .padding(18).frame(width: 640, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.06, green: 0.063, blue: 0.067)))
+    .background(RoundedRectangle(cornerRadius: 18).fill(BG_SHEET))
     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.08)))
   }
 }

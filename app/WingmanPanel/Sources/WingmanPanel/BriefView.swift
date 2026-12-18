@@ -101,7 +101,7 @@ struct BriefView: View {
       }.padding(.horizontal, 6).padding(.top, 12)
     }
     .padding(14).frame(width: 840)
-    .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.06, green: 0.063, blue: 0.067)))
+    .background(RoundedRectangle(cornerRadius: 18).fill(BG_SHEET))
     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.08)))
     .onAppear { appear = true }
   }
@@ -116,7 +116,7 @@ struct FlowChips: View {
           ForEach(i..<min(i + 2, items.count), id: \.self) { j in
             (Text(items[j].0 + " ").foregroundColor(C1).fontWeight(.medium) + Text(items[j].1).foregroundColor(C3))
               .font(.system(size: 12)).lineLimit(1).padding(.horizontal, 9).padding(.vertical, 5)
-              .background(Color(white: 0.12)).clipShape(RoundedRectangle(cornerRadius: 8))
+              .background(BG_RAISED).clipShape(RoundedRectangle(cornerRadius: 8))
           }
         }
       }

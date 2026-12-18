@@ -294,7 +294,207 @@ def src_fixtures(prof, cfg, since):
                         group=f"fx:{i}", people=x.get("people", ""), n_people=len([p for p in x.get("people", "").split(",") if p.strip()]), url=None))
     return out
 
-SOURCES = {"fixtures": src_fixtures, "gdrive": src_gdrive, "confluence": src_confluence, "gmail": src_gmail, "wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab}
+# ---------- more providers: Microsoft 365, GitHub, IMAP, local folder ----------
+_ms_tok = {"t": 0, "v": None}
+MS_SCOPES = "offline_access User.Read Calendars.Read Mail.Read Files.Read.All Chat.Read"
+def ms_cfg(prof): return (prof.p.get("accounts") or {}).get("microsoft") or {}
+def ms_token(prof):
+    """Access token from the Microsoft 365 refresh token in the Keychain (rotated tokens are saved back)."""
+    if _ms_tok["v"] and time.time() - _ms_tok["t"] < 2700: return _ms_tok["v"]
+    c = ms_cfg(prof); ref = c.get("refresh_token") or ""
+    if not ref: raise RuntimeError("Microsoft 365 not signed in")
+    rt = keychain_get(ref[9:]) if ref.startswith("keychain:") else ref
+    j = httpx.post(f'https://login.microsoftonline.com/{c.get("tenant") or "common"}/oauth2/v2.0/token', timeout=20,
+                   data={"client_id": c["client_id"], "grant_type": "refresh_token", "refresh_token": rt, "scope": MS_SCOPES}).json()
+    if "access_token" not in j: raise RuntimeError(j.get("error_description", j.get("error", "token refresh failed"))[:140])
+    if j.get("refresh_token") and ref.startswith("keychain:"): keychain_set(ref[9:], j["refresh_token"])
+    _ms_tok.update(t=time.time(), v=j["access_token"]); return j["access_token"]
+
+def graph(prof, path, params=None, headers=None):
+    url = path if path.startswith("http") else "https://graph.microsoft.com/v1.0" + path
+    r = httpx.get(url, params=params, headers={"Authorization": "Bearer " + ms_token(prof), **(headers or {})}, timeout=40)
+    if r.status_code != 200: raise RuntimeError(f"Graph HTTP {r.status_code}: {r.text[:120]}")
+    return r.json()
+
+def graph_pages(prof, path, params, limit):
+    out, url, p = [], path, params
+    while url and len(out) < limit:
+        j = graph(prof, url, p, {"Prefer": 'outlook.body-content-type="text"'}); out += j.get("value", []); url, p = j.get("@odata.nextLink"), None
+    return out[:limit]
+
+_ms_flow = {}
+def ms_start_signin(prof, client_id, tenant):
+    """Device-code sign-in: returns the code to show; a thread waits for approval and stores the refresh token in the Keychain."""
+    tenant = tenant or "common"
+    j = httpx.post(f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode", data={"client_id": client_id, "scope": MS_SCOPES}, timeout=20).json()
+    if "device_code" not in j: raise RuntimeError(j.get("error_description", "device code failed")[:160])
+    name = prof.p.get("name", "default"); ref = f"keychain:wingman.{name}.microsoft.refresh_token"
+    def wait():
+        t_end = time.time() + int(j.get("expires_in", 900))
+        while time.time() < t_end:
+            time.sleep(int(j.get("interval", 5)))
+            r = httpx.post(f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token", timeout=20,
+                           data={"grant_type": "urn:ietf:params:oauth:grant-type:device_code", "client_id": client_id, "device_code": j["device_code"]}).json()
+            if r.get("refresh_token"):
+                keychain_set(ref[9:], r["refresh_token"]); prof.p.setdefault("accounts", {})["microsoft"] = {"client_id": client_id, "tenant": tenant, "refresh_token": ref}
+                save_profile(prof); _ms_flow.pop(name, None); _health.pop("microsoft", None); return
+            if r.get("error") not in ("authorization_pending", "slow_down"): _ms_flow[name] = {"error": r.get("error_description", r.get("error", ""))[:160]}; return
+        _ms_flow[name] = {"error": "sign-in timed out"}
+    _ms_flow[name] = {"message": j.get("message", "")}
+    threading.Thread(target=wait, daemon=True).start()
+    return f'Open {j.get("verification_uri")} and enter the code {j.get("user_code")}'
+
+def ms_calendar_events(prof, tmin, tmax):
+    ev = graph_pages(prof, "/me/calendarView", {"startDateTime": tmin.astimezone(timezone.utc).isoformat(), "endDateTime": tmax.astimezone(timezone.utc).isoformat(),
+                     "$top": 100, "$orderby": "start/dateTime", "$select": "id,subject,start,end,attendees,bodyPreview,location,isOnlineMeeting,onlineMeeting,isAllDay,isCancelled"}, 300)
+    out = []
+    for e in ev:
+        if e.get("isAllDay") or e.get("isCancelled"): continue
+        st = datetime.fromisoformat(e["start"]["dateTime"][:19]).replace(tzinfo=timezone.utc); en = datetime.fromisoformat(e["end"]["dateTime"][:19]).replace(tzinfo=timezone.utc)
+        att = [{"email": (a.get("emailAddress") or {}).get("address", ""), "displayName": (a.get("emailAddress") or {}).get("name", ""), "resource": a.get("type") == "resource"} for a in e.get("attendees", [])]
+        join = (e.get("onlineMeeting") or {}).get("joinUrl")
+        out.append({"id": e["id"][-60:].replace("/", "_").replace("=", "").replace("+", "-"), "summary": e.get("subject", ""), "start": {"dateTime": st.isoformat()}, "end": {"dateTime": en.isoformat()},
+                    "attendees": att, "description": (e.get("bodyPreview") or "") + " " + ((e.get("location") or {}).get("displayName") or "") + " " + (join or ""),
+                    "hangoutLink": join if e.get("isOnlineMeeting") else None})
+    return sorted(out, key=lambda x: x["start"]["dateTime"])
+
+def src_outlook_mail(prof, cfg, since):
+    """Outlook / Microsoft 365 mail since `since` (read-only). Focused inbox only unless all_mail is true."""
+    msgs = graph_pages(prof, "/me/messages", {"$filter": f"receivedDateTime ge {since}T00:00:00Z", "$orderby": "receivedDateTime desc", "$top": 50,
+                       "$select": "subject,from,receivedDateTime,body,conversationId,webLink,inferenceClassification"}, int(cfg.get("max_messages", 500)))
+    threads = {}
+    for m in msgs:
+        if not cfg.get("all_mail") and m.get("inferenceClassification") == "other": continue
+        threads.setdefault(m.get("conversationId") or m["webLink"], []).append(m)
+    out = []
+    for cid, ms in threads.items():
+        ms = sorted(ms, key=lambda x: x["receivedDateTime"])[-6:]; subj = ms[-1].get("subject") or ""; d = ms[-1]["receivedDateTime"][:10]
+        ppl = {((m.get("from") or {}).get("emailAddress") or {}).get("name", "").lower() for m in ms}
+        body = "\n".join(f'{((m.get("from") or {}).get("emailAddress") or {}).get("name", "")}: ' + "\n".join(l for l in (m.get("body") or {}).get("content", "").splitlines() if not l.startswith(">"))[:1500] for m in ms)
+        out.append(dict(id=f"outlook:{hashlib.sha1(cid.encode()).hexdigest()[:16]}", source="email", date=d, title=f"Email · {subj[:80]}", head=f"Email · {subj[:80]} ({d})",
+                        text=body[:3000], group=f"outlook:{cid[:40]}", people=" ".join(ppl), n_people=len(ppl), url=ms[-1].get("webLink")))
+    return out
+
+def src_onedrive(prof, cfg, since):
+    """Recent OneDrive / SharePoint files (Word, PowerPoint, PDF, text) you used, as text."""
+    import tempfile
+    out = []; items = graph(prof, "/me/drive/recent", {"$top": 200}).get("value", [])
+    for it in items[: int(cfg.get("max_files", 150))]:
+        d = (it.get("lastModifiedDateTime") or "")[:10]; name = it.get("name", "")
+        if d < since or not name.lower().endswith((".docx", ".pptx", ".pdf", ".md", ".txt")): continue
+        ref = it.get("remoteItem") or it; drive = (ref.get("parentReference") or {}).get("driveId")
+        try:
+            r = httpx.get(f'https://graph.microsoft.com/v1.0/drives/{drive}/items/{ref["id"]}/content', headers={"Authorization": "Bearer " + ms_token(prof)}, timeout=60, follow_redirects=True)
+            if r.status_code != 200 or len(r.content) > 20_000_000: continue
+            with tempfile.NamedTemporaryFile(suffix=os.path.splitext(name)[1]) as f:
+                f.write(r.content); f.flush(); txt = file_text(f.name, 12000) if not name.lower().endswith((".md", ".txt")) else r.text[:12000]
+        except Exception: continue
+        for k in range(0, max(1, len(txt)), 2000):
+            out.append(dict(id=f"onedrive:{ref['id']}:{k}", source="drive", date=d, title=name, head=f"OneDrive · {name} ({d})", text=txt[k:k + 2200],
+                            group=f"onedrive:{ref['id']}", people=((it.get("lastModifiedBy") or {}).get("user") or {}).get("displayName", "").lower(), n_people=0, url=it.get("webUrl")))
+    return out
+
+def src_teams_chat(prof, cfg, since):
+    """Microsoft Teams chats (1:1, group, meeting chats) with messages since `since`."""
+    from bs4 import BeautifulSoup
+    out = []
+    chats = graph_pages(prof, "/me/chats", {"$expand": "members", "$top": 50}, int(cfg.get("max_chats", 100)))
+    for ch in chats:
+        if (ch.get("lastUpdatedDateTime") or "")[:10] < since: continue
+        try: msgs = graph(prof, f'/me/chats/{ch["id"]}/messages', {"$top": 50}).get("value", [])
+        except Exception: continue
+        msgs = [m for m in msgs if m.get("messageType") == "message" and (m.get("createdDateTime") or "")[:10] >= since][::-1]
+        if not msgs: continue
+        names = [m.get("displayName") or "" for m in ch.get("members", [])]
+        title = ch.get("topic") or "Teams chat · " + ", ".join(n for n in names if n)[:60]
+        for s in range(0, len(msgs), 15):
+            seg = msgs[s:s + 15]; d = seg[-1]["createdDateTime"][:10]
+            txt = "\n".join(f'{((m.get("from") or {}).get("user") or {}).get("displayName", "")}: ' + BeautifulSoup((m.get("body") or {}).get("content", ""), "html.parser").get_text(" ", strip=True)[:600] for m in seg)
+            out.append(dict(id=f'teams:{ch["id"][:40]}:{s}', source="chat", date=d, title=title, head=f"{title} ({d})", text=txt[:3000],
+                            group=f'teams:{ch["id"][:40]}', people=" ".join(names).lower(), n_people=len(names), url=ch.get("webUrl")))
+    return out
+
+def github_get(cfg, path, params=None):
+    host = (cfg.get("host") or "https://api.github.com").rstrip("/"); tok = read_var(cfg["token"], "GITHUB_TOKEN") if cfg.get("token") else ""
+    r = httpx.get(host + path, params=params, headers={"Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json"}, timeout=30)
+    if r.status_code != 200: raise RuntimeError(f"GitHub HTTP {r.status_code}: {r.text[:100]}")
+    return r.json()
+
+def src_github(prof, cfg, since):
+    """Pull requests and issues you authored, reviewed, were assigned or mentioned in, updated since `since`."""
+    user = cfg.get("username") or github_get(cfg, "/user")["login"]; out = []; seen = set()
+    for page in range(1, 4):
+        j = github_get(cfg, "/search/issues", {"q": f"involves:{user} updated:>={since}", "per_page": 100, "page": page, "sort": "updated"})
+        for it in j.get("items", []):
+            repo_ = it["repository_url"].split("/repos/")[-1]; kind = "PR" if it.get("pull_request") else "Issue"; ref = f'{repo_}#{it["number"]}'
+            if ref in seen: continue
+            seen.add(ref); d = it["updated_at"][:10]; merged = (it.get("pull_request") or {}).get("merged_at")
+            txt = f'{kind} {ref}: {it["title"]} [{it["state"]}{", merged " + merged[:10] if merged else ""}; author {it["user"]["login"]}]\n{(it.get("body") or "")[:1500]}'
+            out.append(dict(id=f"github:{ref}", source="github", date=d, title=f"{kind} {ref}", head=f"{kind} {ref} ({d})", text=txt, group=ref,
+                            people=" ".join({it["user"]["login"]} | {a["login"] for a in it.get("assignees") or []}).lower(), n_people=0, url=it["html_url"]))
+        if len(j.get("items", [])) < 100: break
+    return out
+
+def imap_conn(cfg):
+    import imaplib
+    pw = read_var(cfg["password"], "IMAP_PASSWORD") if str(cfg.get("password", "")).startswith(("keychain:", "~", "/")) else cfg.get("password", "")
+    m = imaplib.IMAP4_SSL(cfg["host"], int(cfg.get("port") or 993)); m.login(cfg["username"], pw); return m
+
+def src_imap(prof, cfg, since):
+    """Any IMAP mailbox (iCloud, Fastmail, Proton Bridge, company mail), read-only, newest `max_messages` since `since`."""
+    import email, email.header, email.utils
+    from bs4 import BeautifulSoup
+    def dec(s): return str(email.header.make_header(email.header.decode_header(s or "")))
+    m = imap_conn(cfg); out = []; threads = {}
+    try:
+        for folder in [f.strip() for f in str(cfg.get("folders") or "INBOX").split(",") if f.strip()]:
+            if m.select(f'"{folder}"', readonly=True)[0] != "OK": continue
+            _, ids = m.search(None, "SINCE", datetime.fromisoformat(since).strftime("%d-%b-%Y"))
+            for i in ids[0].split()[-int(cfg.get("max_messages", 300)):]:
+                _, data = m.fetch(i, "(BODY.PEEK[])")
+                msg = email.message_from_bytes(data[0][1]); subj = dec(msg.get("Subject")); frm = email.utils.parseaddr(dec(msg.get("From")))
+                try: d = email.utils.parsedate_to_datetime(msg.get("Date")).date().isoformat()
+                except Exception: d = since
+                body = ""
+                for part in msg.walk():
+                    ct = part.get_content_type()
+                    if ct in ("text/plain", "text/html") and not part.get_filename():
+                        raw = part.get_payload(decode=True) or b""; t = raw.decode(part.get_content_charset() or "utf-8", errors="ignore")
+                        body = t if ct == "text/plain" else BeautifulSoup(t, "html.parser").get_text("\n", strip=True)
+                        if ct == "text/plain": break
+                body = "\n".join(l for l in body.splitlines() if not l.startswith(">"))[:1500]
+                key = re.sub(r"^((re|aw|fwd?|wg)\s*:\s*)+", "", subj, flags=re.I).strip().lower()[:80]
+                threads.setdefault(key, []).append((d, frm[0] or frm[1], subj, body))
+    finally:
+        try: m.logout()
+        except Exception: pass
+    for key, ms in threads.items():
+        ms = sorted(ms)[-6:]; d = ms[-1][0]; subj = ms[-1][2]; ppl = {x[1].lower() for x in ms}
+        out.append(dict(id=f"imap:{hashlib.sha1(key.encode()).hexdigest()[:16]}", source="email", date=d, title=f"Email · {subj[:80]}", head=f"Email · {subj[:80]} ({d})",
+                        text="\n".join(f"{x[1]}: {x[3]}" for x in ms)[:3000], group=f"imap:{key}", people=" ".join(ppl), n_people=len(ppl), url=None))
+    return out
+
+LOCAL_EXT = (".md", ".markdown", ".txt", ".org", ".docx", ".pptx", ".pdf")
+def src_local_folder(prof, cfg, since):
+    """Notes and documents in local folders (Obsidian vault, Markdown notes, exported docs). Hidden folders are skipped."""
+    out = []; n = 0; cutoff = datetime.fromisoformat(since).timestamp()
+    for root_ in [os.path.expanduser(p.strip()) for p in str(cfg.get("paths", "")).split(",") if p.strip()]:
+        for dp_, dirs, files in os.walk(root_):
+            dirs[:] = [x for x in dirs if not x.startswith(".") and x not in ("node_modules", "__pycache__")]
+            for fn in files:
+                p = os.path.join(dp_, fn)
+                if not fn.lower().endswith(LOCAL_EXT) or os.path.getmtime(p) < cutoff: continue
+                n += 1
+                if n > int(cfg.get("max_files", 2000)): return out
+                try: txt = file_text(p, 12000) if fn.lower().endswith((".docx", ".pptx", ".pdf")) else open(p, errors="ignore").read()[:12000]
+                except Exception: continue
+                d = datetime.fromtimestamp(os.path.getmtime(p)).date().isoformat(); title = os.path.splitext(fn)[0]
+                for k in range(0, max(1, len(txt)), 2000):
+                    out.append(dict(id=f"local:{hashlib.sha1(p.encode()).hexdigest()[:16]}:{k}", source="notes", date=d, title=title, head=f"Note · {title} ({d})",
+                                    text=txt[k:k + 2200], group=f"local:{p}", people="", n_people=0, url="file://" + urllib.parse.quote(p)))
+    return out
+
+SOURCES = {"fixtures": src_fixtures, "gdrive": src_gdrive, "confluence": src_confluence, "gmail": src_gmail, "wingman_live": src_wingman_live, "granola_archive": src_granola, "slack": src_slack, "jira": src_jira, "gitlab": src_gitlab, "outlook_mail": src_outlook_mail, "onedrive": src_onedrive, "teams_chat": src_teams_chat, "github": src_github, "imap": src_imap, "local_folder": src_local_folder}
 
 # ---------- index ----------
 TOK = re.compile(r"[a-z0-9]+(?:-[0-9]+)?")
@@ -346,7 +546,7 @@ class Index:
                 self.status["errors"][name] = f"{type(e).__name__}: {e}"[:300]; continue
             self.status["errors"].pop(name, None)
             have = dict(self.db.execute("select id, hash from items where id like ?", ("live:%",))) if name == "wingman_live" else \
-                   dict(self.db.execute("select id, hash from items where source in (?,?)", ({"granola_archive": "meeting", "gdrive": "drive"}.get(name, name), name)))
+                   dict(self.db.execute("select id, hash from items where source in (?,?)", ({"granola_archive": "meeting", "gdrive": "drive", "onedrive": "drive", "outlook_mail": "email", "imap": "email", "teams_chat": "chat", "local_folder": "notes"}.get(name, name), name)))
             new = []
             for it in {x["id"]: x for x in items}.values():
                 h = hashlib.sha1((it["head"] + it["text"]).encode()).hexdigest()
@@ -392,9 +592,9 @@ class Index:
         return s / (s.max() or 1)
 
 # ---------- ask ----------
-PARSE = """Parse a question to {user}'s work memory (meetings, slack, jira, gitlab, drive docs, confluence, email). Today is {today}.
+PARSE = """Parse a question to {user}'s work memory (meetings, chat, tickets, code, docs, notes, email). Today is {today}.
 Return JSON: {{"people":[first names, excluding {user}],"after":"YYYY-MM-DD|null","before":"YYYY-MM-DD|null",
-"sources":[subset of "meeting","slack","jira","gitlab","drive","confluence","gmail" the question restricts to; empty = all],
+"sources":[subset of "meeting","slack","chat","jira","gitlab","github","drive","confluence","notes","email" the question restricts to ("chat" = Teams; "drive" = Google Drive or OneDrive docs); empty = all],
 "intent":"when|latest|status|decision|summary|list|other","search":"<key terms>"}}
 "when" = asks when/how often. "latest" = last time / last meeting / most recent. "list" = asks which/what items."""
 ANSWER = """You are Wingman, answering {user}'s question from their work memory. Use ONLY the sources.
@@ -503,7 +703,7 @@ def retrieve(ix, q):
         sq = " ".join([sq] + alts)
         sc = dense + float(prof.p.get("keyword_weight", 0.35)) * ix.bm25(q + " " + sq) + np.array([recency(x["date"], today) for x in items], np.float32)
     ids = [i.lower() for i in re.findall(r"[A-Za-z]+-\d+|!\d+", q)]
-    ppl = [p.lower() for p in pq.get("people") or []]; srcs = set(pq.get("sources") or [])
+    ppl = [p.lower() for p in pq.get("people") or []]; srcs = set(pq.get("sources") or []); srcs |= {"gmail"} if "email" in srcs else set()
     def ok(x):
         blob = (x["people"] + " " + x["head"] + " " + x["text"]).lower()
         return ((not srcs or x["source"] in srcs) and (not pq.get("after") or x["date"] >= pq["after"]) and (not pq.get("before") or x["date"] <= pq["before"])
@@ -593,6 +793,7 @@ def calendar_events(prof, tmin, tmax):
         ev = httpx.get("https://www.googleapis.com/calendar/v3/calendars/primary/events", headers={"Authorization": "Bearer " + tok}, timeout=20,
                        params={"timeMin": tmin.isoformat(), "timeMax": tmax.isoformat(), "singleEvents": "true", "orderBy": "startTime"}).json()
         return [e for e in ev.get("items", []) if e.get("start", {}).get("dateTime")]
+    if cfg.get("microsoft"): return ms_calendar_events(prof, tmin, tmax)
     if cfg.get("ical_file") or cfg.get("ical_keychain"):
         import icalendar, recurring_ical_events
         if time.time() - _ics_cache["t"] > 300:
@@ -675,7 +876,9 @@ def prefetch_next(ix, q, answer_text):
 
 # ---------- pre-meeting brief ----------
 def google_token(prof):
-    c = json.load(open(os.path.expanduser((prof.p.get("calendar") or {})["google_oauth_file"])))
+    f = (prof.p.get("calendar") or {}).get("google_oauth_file") or ((prof.p.get("accounts") or {}).get("google") or {}).get("oauth_file")
+    if not f: raise RuntimeError("Google not signed in")
+    c = json.load(open(os.path.expanduser(f)))
     return httpx.post(c["token_uri"], data={"client_id": c["client_id"], "client_secret": c["client_secret"], "refresh_token": c["refresh_token"], "grant_type": "refresh_token"}, timeout=20).json()["access_token"]
 
 def gdoc_text(tok, doc_id, max_chars=12000):
@@ -835,16 +1038,16 @@ def file_text(path, max_chars=40000):
     if p.endswith(".pdf"):
         try: return subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True, timeout=60).stdout[:max_chars]
         except Exception:
-            import pypdf; return "\\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(path).pages)[:max_chars]
+            import pypdf; return "\n".join(pg.extract_text() or "" for pg in pypdf.PdfReader(path).pages)[:max_chars]
     if p.endswith(".docx"):
         import docx; d = docx.Document(path)
         rows = [" | ".join(c.text for c in r.cells) for t in d.tables for r in t.rows]
-        return ("\\n".join(x.text for x in d.paragraphs) + "\\n" + "\\n".join(rows))[:max_chars]
+        return ("\n".join(x.text for x in d.paragraphs) + "\n" + "\n".join(rows))[:max_chars]
     if p.endswith(".pptx"):
         import pptx; prs = pptx.Presentation(path); out = []
         for i, s in enumerate(prs.slides, 1):
             out.append(f"## Slide {i}"); out += [sh.text_frame.text for sh in s.shapes if sh.has_text_frame]
-        return "\\n".join(out)[:max_chars]
+        return "\n".join(out)[:max_chars]
     if p.endswith((".html", ".htm")):
         from bs4 import BeautifulSoup
         soup = BeautifulSoup(open(path, errors="ignore").read(), "html.parser")
@@ -911,11 +1114,39 @@ CONNECTORS = {
   "gmail": {"label": "Gmail (opt-in)", "fields": [], "help": "Uses the Google connection. Off by default: email is the most sensitive source."},
   "granola": {"label": "Granola", "fields": [["key", "API key", True]], "help": "Granola → Settings → API → create key. Wingman keeps a local copy of your notes + transcripts."},
   "anthropic": {"label": "Claude (model)", "fields": [["key", "API key (sk-ant-…)", True]], "help": "console.anthropic.com → API keys."},
+  "google": {"label": "Google account", "fields": [["oauth_file", "Path to the sign-in file from bin/wingman-google-auth", False]],
+             "help": "One-time read-only sign-in for Google Calendar, Drive and Gmail: run bin/wingman-google-auth (see docs/connections.md), then paste the file path."},
+  "calendar_google": {"label": "Google Calendar", "fields": [], "help": "Uses the Google account above."},
+  "microsoft": {"label": "Microsoft 365 account", "fields": [["client_id", "Application (client) ID of your Entra app", False], ["tenant", "Tenant ID or domain (empty = common)", False]],
+                "help": "Entra admin center → App registrations → New (public client, 'Allow public client flows' on) → API permissions (delegated): User.Read, Calendars.Read, Mail.Read, Files.Read.All, Chat.Read. Save, then sign in with the code shown."},
+  "calendar_microsoft": {"label": "Outlook Calendar", "fields": [], "help": "Uses the Microsoft 365 account."},
+  "outlook_mail": {"label": "Outlook mail (opt-in)", "fields": [], "help": "Uses the Microsoft 365 account. Focused inbox only."},
+  "onedrive": {"label": "OneDrive / SharePoint", "fields": [], "help": "Uses the Microsoft 365 account. Your recent Word, PowerPoint, PDF and text files."},
+  "teams_chat": {"label": "Microsoft Teams chat", "fields": [], "help": "Uses the Microsoft 365 account. Your 1:1, group and meeting chats."},
+  "github": {"label": "GitHub", "fields": [["token", "Fine-grained token (read-only)", True], ["host", "API host (empty = api.github.com; GHE: https://host/api/v3)", False]],
+             "help": "github.com → Settings → Developer settings → Fine-grained tokens → read-only access to Issues, Pull requests and Metadata on the repos you want."},
+  "imap": {"label": "Other email (IMAP, opt-in)", "fields": [["host", "IMAP server (e.g. imap.mail.me.com)", False], ["port", "Port (empty = 993)", False], ["username", "Username / email", False],
+           ["password", "App password", True], ["folders", "Folders (empty = INBOX)", False]],
+           "help": "iCloud: appleid.apple.com → App-specific passwords. Fastmail: Settings → Privacy & Security → App passwords. Proton: Proton Mail Bridge. Wingman opens folders read-only."},
+  "local_folder": {"label": "Local folder (notes)", "fields": [["paths", "Folder path(s), comma separated (e.g. ~/Notes, ~/Obsidian)", False]],
+                   "help": "Markdown, text, Word, PowerPoint and PDF files. Nothing leaves the Mac except snippets used in an answer."},
 }
+CATEGORY = {"anthropic": "Model", "google": "Accounts", "microsoft": "Accounts",
+            "calendar_google": "Calendar", "calendar_microsoft": "Calendar", "calendar_ical": "Calendar",
+            "gmail": "Email", "outlook_mail": "Email", "imap": "Email", "slack": "Chat", "teams_chat": "Chat",
+            "gdrive": "Docs", "onedrive": "Docs", "confluence": "Docs", "local_folder": "Docs",
+            "gitlab": "Code & tickets", "github": "Code & tickets", "jira": "Code & tickets", "granola": "Meeting notes"}
+CATEGORY_ORDER = ["Model", "Accounts", "Calendar", "Email", "Chat", "Docs", "Code & tickets", "Meeting notes"]
+NEEDS = {"calendar_google": "google", "gdrive": "google", "gmail": "google", "calendar_microsoft": "microsoft", "outlook_mail": "microsoft", "onedrive": "microsoft", "teams_chat": "microsoft"}
 _health = {}
 def _cfg_for(prof, cid):
     if cid == "calendar_ical": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("ical_file") or (prof.p.get("calendar") or {}).get("ical_keychain") else None
     if cid == "calendar_google": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("google_oauth_file") else None
+    if cid == "calendar_microsoft": return (prof.p.get("calendar") or {}) if (prof.p.get("calendar") or {}).get("microsoft") else None
+    if cid == "google":
+        f = (prof.p.get("calendar") or {}).get("google_oauth_file") or ((prof.p.get("accounts") or {}).get("google") or {}).get("oauth_file")
+        return {"oauth_file": f} if f else None
+    if cid == "microsoft": return ms_cfg(prof) or None
     if cid == "anthropic": return prof.p.get("models") if (prof.p.get("models") or {}).get("provider") == "anthropic" else None
     if cid == "granola": return prof.p.get("granola") or ({"key_file": prof.p["granola_key_file"]} if prof.p.get("granola_key_file") else None)
     c = (prof.p.get("sources") or {}).get(cid)
@@ -925,7 +1156,19 @@ def check_connection(prof, cid):
     cfg = _cfg_for(prof, cid); t0 = time.time()
     if cfg is None: return {"id": cid, "status": "off"}
     try:
-        if cid == "calendar_google": google_token(prof)
+        if cid in ("calendar_google", "google"): google_token(prof)
+        elif cid == "microsoft":
+            fl = _ms_flow.get(prof.p.get("name", "default")) or {}
+            if not ms_cfg(prof).get("refresh_token"): raise RuntimeError(fl.get("error") or fl.get("message") or "not signed in")
+            graph(prof, "/me", {"$select": "id"})
+        elif cid == "calendar_microsoft": now = datetime.now(timezone.utc); ms_calendar_events(prof, now, now + timedelta(days=1))
+        elif cid in ("outlook_mail", "onedrive", "teams_chat"):
+            graph(prof, {"outlook_mail": "/me/messages", "onedrive": "/me/drive", "teams_chat": "/me/chats"}[cid], {"$top": 1} if cid != "onedrive" else None)
+        elif cid == "github": github_get(cfg, "/user")
+        elif cid == "imap": imap_conn(cfg).logout()
+        elif cid == "local_folder":
+            miss = [p for p in str(cfg.get("paths", "")).split(",") if p.strip() and not os.path.isdir(os.path.expanduser(p.strip()))]
+            if miss or not str(cfg.get("paths", "")).strip(): raise RuntimeError("folder not found: " + ", ".join(miss or ["(none)"]))
         elif cid == "calendar_ical": now = datetime.now(timezone.utc); _ics_cache["t"] = 0; calendar_events(prof, now, now + timedelta(days=1))
         elif cid == "slack":
             tok, c, api = slack_client(cfg); j = c.post(api + "auth.test", data={"token": tok}).json()
@@ -960,13 +1203,14 @@ def check_connection(prof, cid):
 
 def connections(prof, refresh=False):
     out = []
-    ids = ["calendar_google"] if (prof.p.get("calendar") or {}).get("google_oauth_file") else ["calendar_ical"]
-    ids += ["slack", "jira", "confluence", "gitlab", "gdrive", "gmail", "granola", "anthropic"]
-    for cid in ids:
-        st = check_connection(prof, cid) if refresh or cid not in _health else _health[cid]
-        meta = CONNECTORS.get(cid, {"label": "Calendar (Google)", "fields": [], "help": "Connected through a Google OAuth file in the profile."})
-        out.append({**st, "label": meta["label"], "fields": meta["fields"], "help": meta["help"],
-                    "connected": _cfg_for(prof, cid) is not None, "items": (ix_status_items(cid))})
+    for cid in sorted(CATEGORY, key=lambda c: (CATEGORY_ORDER.index(CATEGORY[c]), c not in ("google", "microsoft"))):
+        on = _cfg_for(prof, cid) is not None
+        st = (check_connection(prof, cid) if refresh or cid not in _health else _health[cid]) if on else {"id": cid, "status": "off"}
+        meta = CONNECTORS.get(cid, {"label": cid, "fields": [], "help": ""}); need = NEEDS.get(cid)
+        fl = _ms_flow.get(prof.p.get("name", "default"), {}) if cid == "microsoft" else {}
+        out.append({**st, "label": meta["label"], "fields": meta["fields"], "help": meta["help"], "category": CATEGORY[cid],
+                    "connected": on, "requires": need, "available": need is None or _cfg_for(prof, need) is not None,
+                    "message": fl.get("message") if not on else None, "items": ix_status_items(cid)})
     return {"profile": prof.p.get("name", ""), "connections": out}
 
 _ix_ref = {}
@@ -983,7 +1227,17 @@ def connect(prof, cid, values):
         if not v: continue
         if secret: keychain_set(secret_ref(f)[9:], v); cfg[f] = secret_ref(f)
         else: cfg[f] = v
-    if cid == "calendar_ical":
+    if cid in NEEDS and _cfg_for(prof, NEEDS[cid]) is None: raise RuntimeError(f"connect {CONNECTORS[NEEDS[cid]]['label']} first")
+    if cid == "microsoft":
+        msg = ms_start_signin(prof, cfg.get("client_id", ""), cfg.get("tenant", ""))
+        return {"id": cid, "status": "pending", "message": msg}
+    if cid == "google":
+        f = os.path.expanduser(cfg.get("oauth_file", ""))
+        if not os.path.exists(f): raise RuntimeError("file not found: " + f)
+        prof.p.setdefault("accounts", {})["google"] = {"oauth_file": cfg["oauth_file"]}
+    elif cid == "calendar_google": prof.p["calendar"] = {"google_oauth_file": _cfg_for(prof, "google")["oauth_file"]}
+    elif cid == "calendar_microsoft": prof.p["calendar"] = {"microsoft": True}
+    elif cid == "calendar_ical":
         prof.p["calendar"] = {"ical_keychain": cfg.get("ical_urls")}
     elif cid == "anthropic":
         prof.p.setdefault("models", {}).update({"provider": "anthropic", "key_file": cfg.get("key"), "key_var": "ANTHROPIC_API_KEY"})
@@ -995,9 +1249,12 @@ def connect(prof, cid, values):
     save_profile(prof); return check_connection(prof, cid)
 
 def disconnect(prof, cid):
-    if cid in ("calendar_ical", "calendar_google"): prof.p.pop("calendar", None)
+    if cid in ("calendar_ical", "calendar_google", "calendar_microsoft"): prof.p.pop("calendar", None)
+    elif cid in ("google", "microsoft"):
+        (prof.p.get("accounts") or {}).pop(cid, None)
+        if cid == "microsoft": subprocess.run(["security", "delete-generic-password", "-s", f"wingman.{prof.p.get('name', 'default')}.microsoft.refresh_token", "-a", "wingman"], capture_output=True); _ms_tok.update(v=None)
     elif cid == "granola": prof.p.pop("granola", None)
-    elif cid == "gmail" and (prof.p.get("sources") or {}).get("gmail") is not None: prof.p["sources"]["gmail"]["enabled"] = False
+    elif cid in ("gmail", "outlook_mail", "imap") and (prof.p.get("sources") or {}).get(cid) is not None: prof.p["sources"][cid]["enabled"] = False
     elif cid != "anthropic": (prof.p.get("sources") or {}).pop(cid, None)
     name = prof.p.get("name", "default")
     for f, _l, secret in CONNECTORS.get(cid, {}).get("fields", []):

@@ -34,10 +34,10 @@ struct Seg: View {
       ForEach(options, id: \.0) { o in
         Button(action: { value = o.0 }) {
           Text(o.1).font(.system(size: 12, weight: .medium)).foregroundColor(value == o.0 ? C1 : C3).padding(.horizontal, 10).padding(.vertical, 4)
-            .background(value == o.0 ? Color(white: 0.17) : .clear).clipShape(RoundedRectangle(cornerRadius: 7))
+            .background(value == o.0 ? BG_ACTIVE : .clear).clipShape(RoundedRectangle(cornerRadius: 7))
         }.buttonStyle(.plain).focusable(false)
       }
-    }.padding(3).background(Color(white: 0.05)).clipShape(RoundedRectangle(cornerRadius: 9))
+    }.padding(3).background(BG_WELL).clipShape(RoundedRectangle(cornerRadius: 9))
   }
 }
 
@@ -79,7 +79,7 @@ struct SettingsView: View {
               TextField("term", text: Binding(get: { s.glossary[i].0 }, set: { s.glossary[i].0 = $0 })).textFieldStyle(.plain).frame(width: 110)
               TextField("what it means", text: Binding(get: { s.glossary[i].1 }, set: { s.glossary[i].1 = $0 })).textFieldStyle(.plain)
               Button(action: { s.glossary.remove(at: i) }) { Image(systemName: "minus.circle").foregroundColor(C3) }.buttonStyle(.plain).focusable(false)
-            }.font(.system(size: 12.5)).foregroundColor(C1).padding(.horizontal, 10).padding(.vertical, 6).background(Color(white: 0.09)).clipShape(RoundedRectangle(cornerRadius: 8))
+            }.font(.system(size: 12.5)).foregroundColor(C1).padding(.horizontal, 10).padding(.vertical, 6).background(BG_PANE).clipShape(RoundedRectangle(cornerRadius: 8))
           }
         }
       }.frame(maxHeight: 190)
@@ -87,14 +87,14 @@ struct SettingsView: View {
         Button(action: { s.glossary.append(("", "")) }) { Label("Add term", systemImage: "plus").font(.system(size: 12)).foregroundColor(C2) }.buttonStyle(.plain).focusable(false)
         Spacer()
         Button(action: { s.save() }) { Text("Save").font(.system(size: 12.5, weight: .medium)).foregroundColor(C1).padding(.horizontal, 14).padding(.vertical, 5)
-          .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false).keyboardShortcut("s", modifiers: .command)
+          .background(BG_ACTIVE).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false).keyboardShortcut("s", modifiers: .command)
       }.padding(.top, 10)
       }
       if tab == "general" { HStack { Spacer(); Button(action: { s.save() }) { Text("Save").font(.system(size: 12.5, weight: .medium)).foregroundColor(C1).padding(.horizontal, 14).padding(.vertical, 5)
-          .background(Color(white: 0.17)).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false) }.padding(.top, 10) }
+          .background(BG_ACTIVE).clipShape(RoundedRectangle(cornerRadius: 8)) }.buttonStyle(.plain).focusable(false) }.padding(.top, 10) }
     }
     .padding(18).frame(width: 640, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 18).fill(Color(red: 0.06, green: 0.063, blue: 0.067)))
+    .background(RoundedRectangle(cornerRadius: 18).fill(BG_SHEET))
     .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.08)))
     .onAppear { s.load() }
   }

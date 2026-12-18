@@ -4,17 +4,26 @@ Every source is optional. Wingman reads only. Secrets go to the **macOS Keychain
 
 **Work and personal:** connect each source in the profile it belongs to. A personal calendar never goes into the work profile, and the other way round.
 
+**Pick by category.** Settings → Connections groups providers by Calendar, Email, Chat, Docs, Code & tickets and Meeting notes. Use the ones you have. Google and Microsoft 365 are **accounts**: sign in once, then turn on the parts you want (calendar, mail, files, chat). One calendar per profile.
+
 | Source | Gives Wingman | Setup | Secret |
 |---|---|---|---|
 | Claude | The model | console.anthropic.com → API keys | API key |
 | Google Calendar | Meetings, attendees, linked docs | Google OAuth (below) | OAuth file |
+| Outlook Calendar | Meetings, attendees, Teams links | Microsoft 365 sign-in (below) | refresh token |
 | Calendar (iCal) | Meetings from any calendar | Secret iCal address | URL |
 | Google Drive | Recent Docs, Slides, Sheets | Google OAuth (same file) | — |
 | Gmail (opt-in) | Recent threads, no promotions/social/spam | Google OAuth with `--gmail` | — |
+| Outlook mail (opt-in) | Focused-inbox threads | Microsoft 365 sign-in | — |
+| Other email (IMAP, opt-in) | Any mailbox: iCloud, Fastmail, Proton Bridge, company mail | App password | password |
 | Slack | Channels and DMs you are in | Slack app with user token | `xoxp-` token |
+| Microsoft Teams chat | 1:1, group and meeting chats | Microsoft 365 sign-in | — |
+| OneDrive / SharePoint | Recent Word, PowerPoint, PDF, text files | Microsoft 365 sign-in | — |
+| Local folder | Markdown/Obsidian notes, docs on disk | Folder path | — |
 | Jira | Issues you are involved in | Atlassian API token | token |
 | Confluence | Pages you created, edited or watch | Same Atlassian token | token |
 | GitLab | Your MRs and issues | Personal access token, `read_api` | token |
+| GitHub | PRs and issues you are involved in | Fine-grained read-only token | token |
 | Granola | Meeting notes + transcripts (kept locally) | Granola → Settings → API | key |
 | Wingman live | Transcripts of meetings Wingman listened to | Built in | — |
 
@@ -39,6 +48,19 @@ Use **your own** Google Cloud project, so no third party holds your token.
 5. In the profile: `"calendar": {"google_oauth_file": "~/.config/wingman/google-work.json"}` and the sources `"gdrive": {"max_files": 150}`, `"gmail": {"enabled": false}`.
 
 Scopes are read-only: `calendar.readonly`, `drive.readonly`, `documents.readonly`, optionally `gmail.readonly`.
+
+## Microsoft 365 (Outlook Calendar, Outlook mail, OneDrive, Teams chat)
+
+Use an app registration in **your own** tenant (or ask your IT team for one).
+
+1. entra.microsoft.com → App registrations → **New registration** → "Wingman", single tenant (or any account type for personal Microsoft accounts).
+2. Authentication → **Allow public client flows: Yes**. No secret is needed.
+3. API permissions → Microsoft Graph → **Delegated**: `User.Read`, `Calendars.Read`, `Mail.Read`, `Files.Read.All`, `Chat.Read`. Some companies require admin consent.
+4. Settings → Connections → **Microsoft 365 account** → paste the Application (client) ID and the tenant ID → Save.
+5. Wingman shows a code. Open the link, enter the code and approve. The refresh token goes to the Keychain.
+6. Turn on Outlook Calendar, Outlook mail, OneDrive and Teams chat as you need.
+
+All scopes are read-only. Outlook mail indexes the Focused inbox only.
 
 ## Calendar via iCal (Outlook, iCloud, a personal Google calendar)
 
@@ -66,6 +88,27 @@ Some workspaces need an admin to approve the app. A user token only sees what yo
 ## GitLab
 
 GitLab → Preferences → Access tokens → scope **read_api** → Settings → Connections → GitLab (host, username, token).
+
+## GitHub
+
+github.com → Settings → Developer settings → **Fine-grained tokens** → Generate. Pick the repositories; permissions **read-only**: Issues, Pull requests, Metadata. Settings → Connections → GitHub → paste. GitHub Enterprise: set the API host (`https://your-host/api/v3`).
+
+## Other email (IMAP)
+
+Use an **app password**, never your main password.
+
+| Provider | Server | App password |
+|---|---|---|
+| iCloud | `imap.mail.me.com` | appleid.apple.com → Sign-in and security → App-specific passwords |
+| Fastmail | `imap.fastmail.com` | Settings → Privacy & Security → App passwords |
+| Proton | `127.0.0.1`, port from Proton Mail Bridge | Bridge shows it |
+| Gmail / Outlook via IMAP | `imap.gmail.com` / `outlook.office365.com` | Prefer the Google or Microsoft 365 connection instead |
+
+Wingman opens folders read-only (`INBOX` by default; list others comma separated).
+
+## Local folder
+
+Point Wingman at folders with notes or documents: an Obsidian vault, Markdown notes, exported docs. It reads `.md .txt .org .docx .pptx .pdf`, skips hidden folders, and keeps the index on your Mac.
 
 ## Granola
 

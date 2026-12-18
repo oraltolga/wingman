@@ -1,7 +1,17 @@
-# Wingman
+<p>
+  <a href="https://verluna.de/wingman">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wingman-lockup-dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="docs/brand/wingman-lockup-light.svg">
+      <img src="docs/brand/wingman-lockup-light.svg" height="52" alt="Wingman by Verluna Lab">
+    </picture>
+  </a>
+</p>
 
 **A meeting copilot for macOS that never speaks for you.**
 It prepares you before the meeting, gives you the answer when you are asked, and writes your actions after it. Transcription runs on your Mac. Your notes stay on your Mac.
+
+Made by [Verluna Lab](https://verluna.de/wingman) ([verluna.de](https://verluna.de)) · [Install guide](docs/install.md) · [Connections](docs/connections.md) · [Apache-2.0](LICENSE)
 
 <p align="center"><img src="docs/media/wingman-demo.gif" width="720" alt="Wingman: brief, live question, answer, recap"></p>
 
@@ -13,7 +23,7 @@ It prepares you before the meeting, gives you the answer when you are asked, and
 |---|---|
 | **Before** | 10 min before a meeting: a one-screen brief. Purpose, your stake, points to raise, likely questions with answers ready, open threads, who cares about what. |
 | **During** | Listens on-device. When someone asks *you* a question, the answer is already on screen. When a topic from your brief comes up, a one-line pointer. Otherwise it stays quiet. |
-| **Ask** | <kbd>⌥ Space</kbd> anywhere: ask your own memory (meetings, Slack, Jira, GitLab, Drive, Confluence, Gmail). Answers cite sources. First words in about 0.6 s for simple questions. |
+| **Ask** | <kbd>⌥ Space</kbd> anywhere: ask your own memory: meetings, chat (Slack, Teams), docs (Google Drive, OneDrive, Confluence, local notes), code and tickets (GitHub, GitLab, Jira), email (Gmail, Outlook, IMAP). Answers cite sources. First words in about 0.6 s for simple questions. |
 | **After** | Decisions, your actions (with a draft on the clipboard), others' actions, what you were asked. Nothing is posted anywhere. |
 
 | Brief | Asked | Recap |

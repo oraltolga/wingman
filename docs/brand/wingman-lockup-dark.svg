@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 380 84" fill="none">
+  <g transform="translate(8 8) scale(0.68)">
+    <path fill="#FFFFFF" d="M18 84 C20 60 28 44 50 35 C65 28 80 21 91 10 C90 30 78 45 57 51 C42 55 29 63 18 84 Z"/>
+    <path fill="#FFFFFF" d="M27 83 C31 69 39 59 55 55 C65 52 75 50 85 43 C81 57 69 63 55 65 C44 66 35 71 27 83 Z"/>
+    <path fill="#FFFFFF" d="M32 85 C37 77 45 73 57 72 C64 71 71 71 77 67 C73 77 65 81 55 81 C47 81 39 82 32 85 Z"/>
+    <circle cx="14" cy="85" r="5" fill="#3B82F6"/>
+  </g>
+  <text x="90" y="45" fill="#FFFFFF" font-family="'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="36" font-weight="600" letter-spacing="-0.9">Wingman</text>
+  <text x="92" y="68" fill="#3B82F6" font-family="'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" letter-spacing="1.4">BY VERLUNA LAB</text>
+</svg>
