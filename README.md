@@ -13,7 +13,13 @@ It prepares you before the meeting, gives you the answer when you are asked, and
 
 Made by [Verluna Labs](https://verluna.de/wingman) ([verluna.de](https://verluna.de)) · [Install guide](docs/install.md) · [Connections](docs/connections.md) · [Apache-2.0](LICENSE)
 
-<p align="center"><img src="docs/media/wingman-demo.gif" width="720" alt="Wingman: brief, live question, answer, recap"></p>
+<p align="center">
+  <a href="https://verluna.de/wingman">
+    <img src="docs/media/wingman-launch-poster.jpg" width="760" alt="Watch the Wingman launch film (with sound) on verluna.de/wingman">
+  </a>
+  <br>
+  <sub><strong>Watch the full 1080p launch film (with sound):</strong> <a href="https://verluna.de/wingman">verluna.de/wingman</a> · <a href="docs/media/wingman-demo.mp4">direct MP4</a></sub>
+</p>
 
 > All screenshots and the demo use the fictional [demo pack](examples/demo-pack/) (Acme Robotics).
 
