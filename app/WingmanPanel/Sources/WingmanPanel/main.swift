@@ -120,6 +120,16 @@ struct DemoBackdrop: View {
       DispatchQueue.main.asyncAfter(deadline: .now() + 12) { print("SELFTEST " + self.m.status + " · sources \(self.m.sources.count) · chars \(self.m.answer.count)"); fflush(stdout); NSApp.terminate(nil) }
     }
     if let i = args.firstIndex(of: "--demo-phase"), i + 1 < args.count { demo(args[i + 1]) }
+    if let i = args.firstIndex(of: "--demo-save"), i + 1 < args.count {
+      let out = args[i + 1]
+      DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+        if let v = self.panel.contentView, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+          v.cacheDisplay(in: v.bounds, to: rep)
+          try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+        }
+        NSApp.terminate(nil)
+      }
+    }
     if args.contains("--demo-tour") { tour() }
     if let i = args.firstIndex(of: "--demo-drop"), i + 1 < args.count {
       dropFiles([URL(fileURLWithPath: args[i + 1])])
