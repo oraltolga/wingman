@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Wingman documentation & overview
+    url: https://verluna.de/wingman
+    about: Launch film, architecture, privacy boundary, and quick start guide.
+  - name: Install & troubleshooting guide
+    url: https://github.com/verluna/wingman/blob/main/docs/install.md
+    about: Check setup steps, permissions, and common connection fixes before opening an issue.

@@ -1,0 +1,24 @@
+name: Smoke test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Check shell script syntax
+        run: |
+          bash -n app/WingmanPanel/scripts/bootstrap-service.sh
+          bash -n app/WingmanPanel/scripts/make-app.sh
+          bash -n app/WingmanPanel/scripts/make-dmg.sh
+      - name: Install Python dependencies
+        run: uv sync --frozen --no-dev
+      - name: Run demo-pack smoke test (BM25 fast mode)
+        run: uv run python tests/smoke_test.py --fast

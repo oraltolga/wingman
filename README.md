@@ -77,6 +77,10 @@ Then connect your own tools: **[Install guide](docs/install.md)** · **[Connecti
 | CLI | `bin/wingman ask "…"` |
 | Weekly self-check report | `wingmand/feedback_report.py` |
 
+## Bundle ID & canonical home
+
+The macOS bundle identifier is `com.verluna.wingman` and the canonical repository home is `github.com/verluna/wingman`. Keeping `com.verluna.wingman` preserves macOS Microphone, System Audio, and Accessibility permissions across updates (changing the bundle ID resets those permissions and requires a migration step).
+
 ## Status
 
 Early and opinionated. Used daily by its author. Speaker names work for Google Meet; Zoom and Teams readers are in calibration. See [docs/DESIGN-BRIEF.md](docs/DESIGN-BRIEF.md).
