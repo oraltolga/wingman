@@ -8,7 +8,7 @@
   </a>
 </p>
 
-**A meeting copilot for macOS that never speaks for you.**
+**Walk into every call prepared.**<br>**Answer anything without leaving the room.**
 It prepares you before the meeting, gives you the answer when you are asked, and writes your actions after it. Transcription runs on your Mac. Your notes stay on your Mac.
 
 Made by [Verluna Labs](https://verluna.de/wingman) ([verluna.de](https://verluna.de)) · [Install guide](docs/install.md) · [Connections](docs/connections.md) · [Apache-2.0](LICENSE)
