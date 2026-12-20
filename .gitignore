@@ -9,4 +9,5 @@ results*.json
 __pycache__/
 uv.lock.bak
 app/WingmanWidget/build/
+dist/
 examples/demo-pack/profile.json

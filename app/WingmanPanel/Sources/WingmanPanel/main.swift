@@ -77,6 +77,8 @@ struct DemoBackdrop: View {
 @MainActor final class App: NSObject, NSApplicationDelegate {
   let m = Model(); let live = Live(); let settings = SettingsModel(); let ctx = ContextModel(); let conns = ConnectionsModel(); var panel: KeyPanel!; var hk: EventHotKeyRef?; var hotkeyLabel = "none"
   var statusItem: NSStatusItem!
+  var bundledService: Process?
+  var servicePoll: Timer?
   let healthItem = NSMenuItem(title: "Ask service: checking…", action: nil, keyEquivalent: "")
   let attentionItem = NSMenuItem(title: "Connections: checking…", action: #selector(App.menuSettings), keyEquivalent: "")
   var attention: [String: [String]] = [:]
@@ -133,8 +135,13 @@ struct DemoBackdrop: View {
     }
     if args.contains("--demo-tour") { tour() }
     let hasDevArg = args.contains { $0.hasPrefix("--demo-") || $0.hasPrefix("--selftest-") }
-    if !hasDevArg && !UserDefaults.standard.bool(forKey: "onboardingDone") {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.checkFirstRun() }
+    if !hasDevArg {
+      if let script = Bundle.main.resourceURL?.appendingPathComponent("service/bootstrap-service.sh"),
+         FileManager.default.isExecutableFile(atPath: script.path) {
+        ensureBundledService(script: script)
+      } else if !UserDefaults.standard.bool(forKey: "onboardingDone") {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.checkFirstRun() }
+      }
     }
     if let i = args.firstIndex(of: "--demo-drop"), i + 1 < args.count {
       dropFiles([URL(fileURLWithPath: args[i + 1])])
@@ -561,6 +568,69 @@ struct DemoBackdrop: View {
     withAnimation(live.spring()) { live.showOnboarding = false }
     refreshBrief(); refreshHealth()
     if runDemo { tour() } else { hideIfIdle() }
+  }
+  func applicationWillTerminate(_ n: Notification) {
+    servicePoll?.invalidate(); servicePoll = nil
+    if let p = bundledService, p.isRunning { p.terminate() }
+  }
+  func ensureBundledService(script: URL) {
+    guard let healthURL = URL(string: "http://127.0.0.1:\(m.port)/health") else { return }
+    URLSession.shared.dataTask(with: healthURL) { _, resp, _ in
+      let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+      DispatchQueue.main.async {
+        if ok {
+          if !UserDefaults.standard.bool(forKey: "onboardingDone") { self.checkFirstRun() }
+          return
+        }
+        self.startBundledService(script: script, healthURL: healthURL)
+      }
+    }.resume()
+  }
+  func startBundledService(script: URL, healthURL: URL) {
+    healthItem.title = "Ask service: starting (first run ~30 s)..."
+    let logsDir = ("~/Library/Logs/Wingman" as NSString).expandingTildeInPath
+    try? FileManager.default.createDirectory(atPath: logsDir, withIntermediateDirectories: true)
+    let logPath = logsDir + "/bootstrap.log"
+    if !FileManager.default.fileExists(atPath: logPath) { FileManager.default.createFile(atPath: logPath, contents: nil) }
+    let logHandle = FileHandle(forWritingAtPath: logPath)
+    logHandle?.seekToEndOfFile()
+
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+    proc.arguments = [script.path, "--port", m.port]
+    var env = ProcessInfo.processInfo.environment
+    let basePath = env["PATH"] ?? "/usr/bin:/bin"
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:\(basePath)"
+    proc.environment = env
+    proc.standardOutput = logHandle
+    proc.standardError = logHandle
+    do {
+      try proc.run()
+      bundledService = proc
+    } catch {
+      healthItem.title = "Ask service: failed to start"
+      return
+    }
+
+    var attempts = 0
+    servicePoll?.invalidate()
+    servicePoll = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] timer in
+      attempts += 1
+      URLSession.shared.dataTask(with: healthURL) { _, resp, _ in
+        let ok = (resp as? HTTPURLResponse)?.statusCode == 200
+        DispatchQueue.main.async {
+          guard let self else { timer.invalidate(); return }
+          if ok {
+            timer.invalidate(); self.servicePoll = nil
+            self.refreshHealth(); self.refreshBrief(); self.conns.load()
+            if !UserDefaults.standard.bool(forKey: "onboardingDone") { self.checkFirstRun() }
+          } else if attempts >= 45 || !(self.bundledService?.isRunning ?? false) {
+            timer.invalidate(); self.servicePoll = nil
+            self.healthItem.title = "Ask service: check ~/Library/Logs/Wingman/bootstrap.log"
+          }
+        }
+      }.resume()
+    }
   }
   func checkFirstRun() {
     guard let url = URL(string: "http://127.0.0.1:\(m.port)/connections") else { return }

@@ -1,8 +1,30 @@
 # Install guide
 
+Wingman requires macOS 14.4 or later and your own Claude API key.
+
+## Option 1: One-step install (DMG)
+
+1. Download `Wingman-0.1.0.dmg` from [GitHub Releases](https://github.com/verluna/wingman/releases).
+2. Drag **Wingman.app** into `/Applications`.
+3. Open **Wingman**. On first launch it automatically bootstraps the bundled local Python service in `~/Library/Application Support/Wingman/runtime` (installing `uv` if needed, ~30 s on first run) and opens the 6-step **Setup wizard** to add your Claude key, calendar, read-only sources, and permissions with no terminal commands.
+
+> Tip: if the DMG is not yet notarized during pre-release testing, right-click `Wingman.app` -> **Open** once (or remove quarantine with `xattr -dr com.apple.quarantine /Applications/Wingman.app`).
+
+## Option 2: Homebrew Cask
+
+Once `v0.1.0` is published with the release DMG:
+
+```bash
+brew install --cask verluna/tap/wingman
+```
+
+The cask definition lives in [`packaging/homebrew/wingman.rb`](../packaging/homebrew/wingman.rb).
+
+## Option 3: Build from source
+
 About 20 minutes. You need: macOS 14.4 or later, Xcode command-line tools (`xcode-select --install`), [uv](https://docs.astral.sh/uv/), and a Claude API key.
 
-## 1. Get the code and the service
+### 1. Get the code and the service
 
 ```bash
 git clone https://github.com/verluna/wingman ~/Projects/wingman && cd ~/Projects/wingman
@@ -83,6 +105,20 @@ bin/wingman-install-service --uninstall --name work
 bin/wingman-install-service --uninstall --panel
 rm -rf ~/Applications/Wingman.app "~/Library/Application Support/Wingman"
 ```
+
+## Building a signed & notarized DMG (maintainers)
+
+`make-app.sh` bundles the Python service and `bootstrap-service.sh` inside `Wingman.app/Contents/Resources/service/`. To build a distributable DMG:
+
+```bash
+cd app/WingmanPanel
+./scripts/make-dmg.sh                                          # local / ad-hoc DMG in dist/
+SIGN_ID="Developer ID Application: Your Name (TEAMID)" \
+NOTARY_PROFILE="wingman-notary" \
+./scripts/make-dmg.sh                                          # signed + notarized DMG
+```
+
+Store notarization credentials once with `xcrun notarytool store-credentials "wingman-notary"`.
 
 ## Troubleshooting
 

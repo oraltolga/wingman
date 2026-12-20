@@ -8,6 +8,17 @@ rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/WingmanPanel "$APP/Contents/MacOS/Wingman"
 [ -f assets/Wingman.icns ] && cp assets/Wingman.icns "$APP/Contents/Resources/Wingman.icns"
 [ -f assets/MenuBarIcon.png ] && cp assets/MenuBarIcon*.png "$APP/Contents/Resources/"
+# bundle the local Python service + bootstrap script (BUNDLE_SERVICE=0 to skip)
+if [ "${BUNDLE_SERVICE:-1}" != 0 ]; then
+  SVC="$APP/Contents/Resources/service"
+  mkdir -p "$SVC/wingmand"
+  cp -R ../../wingmand/. "$SVC/wingmand/"
+  find "$SVC/wingmand" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+  find "$SVC/wingmand" -name "*.pyc" -delete 2>/dev/null || true
+  cp ../../pyproject.toml ../../uv.lock ../../examples/profile.example.json "$SVC/"
+  cp scripts/bootstrap-service.sh "$SVC/bootstrap-service.sh"
+  chmod +x "$SVC/bootstrap-service.sh"
+fi
 # desktop widget (WidgetKit extension, ../WingmanWidget); SKIP_WIDGET=1 to leave it out
 WIDGET=""
 if [ "${SKIP_WIDGET:-0}" != 1 ] && command -v xcodebuild >/dev/null; then
@@ -39,9 +50,13 @@ PLIST
 # stable identity keeps macOS permissions (mic, system audio) across rebuilds; falls back to ad-hoc
 SIGN_ID="${SIGN_ID:-Wingman Local}"
 security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\"" || SIGN_ID="-"
+SIGN_ARGS=(--force -s "$SIGN_ID")
+if [[ "$SIGN_ID" == "Developer ID Application:"* ]]; then
+  SIGN_ARGS+=(--options runtime --timestamp)
+fi
 # sign inside-out: the widget needs its own sandbox entitlements (--deep would drop them)
-[ -n "$WIDGET" ] && codesign --force -s "$SIGN_ID" --entitlements ../WingmanWidget/WingmanWidget.entitlements "$WIDGET" >/dev/null 2>&1
-codesign --force -s "$SIGN_ID" "$APP" >/dev/null 2>&1
+[ -n "$WIDGET" ] && codesign "${SIGN_ARGS[@]}" --entitlements ../WingmanWidget/WingmanWidget.entitlements "$WIDGET" >/dev/null 2>&1
+codesign "${SIGN_ARGS[@]}" "$APP" >/dev/null 2>&1
 if [ -n "$WIDGET" ]; then   # register so the widget shows in the gallery without a first launch
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
   pluginkit -a "$WIDGET" >/dev/null 2>&1 || true
