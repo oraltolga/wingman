@@ -39,10 +39,15 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def build_temp_store(store: Path) -> Path:
+def build_temp_store(store: Path, fast: bool = False) -> Path:
     demo = REPO / "examples/demo-pack"
     (store / "briefs").mkdir(parents=True, exist_ok=True)
     (store / "live").mkdir(parents=True, exist_ok=True)
+    key_file = os.environ.get("WINGMAN_KEY_FILE", "~/.config/wingman/anthropic.env")
+    if fast and not Path(key_file).expanduser().exists():
+        dummy_env = store / "dummy.env"
+        dummy_env.write_text("ANTHROPIC_API_KEY=smoke-test-unused\n")
+        key_file = str(dummy_env)
     brief = json.loads((demo / "brief.json").read_text())
     start = datetime.now().astimezone() + timedelta(minutes=9)
     brief.update(event_id="demo_pilot_review", start=start.isoformat(timespec="seconds"))
@@ -70,7 +75,7 @@ def build_temp_store(store: Path) -> Path:
         "calendar": {"demo_events": str(store / "demo-events.json")},
         "models": {
             "provider": "anthropic",
-            "key_file": os.environ.get("WINGMAN_KEY_FILE", "~/.config/wingman/anthropic.env"),
+            "key_file": key_file,
             "key_var": "ANTHROPIC_API_KEY",
             "parse": "claude-haiku-4-5-20251001",
             "answer": "claude-haiku-4-5-20251001",
@@ -193,7 +198,7 @@ def main():
 
     tmp = Path(tempfile.mkdtemp(prefix="wingman-smoke-"))
     try:
-        profile_path = build_temp_store(tmp)
+        profile_path = build_temp_store(tmp, fast=args.fast)
         test_retrieval(profile_path, fast=args.fast)
         if not args.fast:
             test_http_endpoints(profile_path, live_claude=args.live_claude)
