@@ -46,7 +46,7 @@ enum Phase: Equatable { case idle, pre, listening, ghost, asked, folded, landed 
   @Published var brief: Brief?; @Published var showBrief = false
   @Published var recap: Recap?; @Published var recapping = false
   @Published var started = ""
-  @Published var showSettings = false; @Published var showToday = false
+  @Published var showSettings = false; @Published var showToday = false; @Published var showOnboarding = false
   @Published var profile = ""
   @Published var showContext = false; @Published var dropHover = false   // a calendar meeting has started and we are not listening
   let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -95,6 +95,7 @@ struct IslandView: View {
   var settings: SettingsModel = SettingsModel()
   var conns: ConnectionsModel = ConnectionsModel(); var profileList: [(String, String)] = []
   var ctx: ContextModel = ContextModel(); var onDropFiles: ([URL]) -> Void = { _ in }; var onCloseContext: () -> Void = {}
+  var onFinishOnboarding: () -> Void = {}; var onStartDemo: () -> Void = {}
   @FocusState var focused: Bool
   @State var vote: Int = 0
   var sheetOpen: Bool { live.phase == .asked || (live.phase == .idle && !m.question.isEmpty) || m.manual }
@@ -111,7 +112,8 @@ struct IslandView: View {
   var body: some View {
     VStack(spacing: 8) {
       pill
-      if live.showContext { ContextView(c: ctx, close: onCloseContext).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      if live.showOnboarding { OnboardingView(conns: conns, onFinish: onFinishOnboarding, onStartDemo: onStartDemo).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
+      else if live.showContext { ContextView(c: ctx, close: onCloseContext).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showToday { TodayView(t: TodayModel.shared).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showSettings { SettingsView(s: settings, conn: conns, profiles: profileList).transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top))) }
       else if live.showBrief, let b = live.brief { BriefView(b: b, onSay: onSay, onCopy: onCopyText).transition(live.reduceMotion ? .opacity : .asymmetric(
@@ -123,6 +125,7 @@ struct IslandView: View {
       Spacer(minLength: 0)
     }
     .frame(width: 880, height: 700, alignment: .top)
+    .animation(live.spring(0.42, 0.8), value: live.showOnboarding)
     .animation(live.spring(0.42, 0.8), value: live.showBrief)
     .animation(live.spring(0.42, 0.8), value: live.showSettings)
     .animation(live.spring(0.42, 0.8), value: live.showToday)

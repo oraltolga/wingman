@@ -107,7 +107,8 @@ struct DemoBackdrop: View {
     p.sharingType = ProcessInfo.processInfo.environment["WINGMAN_ALLOW_CAPTURE"] == "1" ? .readOnly : .none
     p.hidesOnDeactivate = false
     p.contentView = NSHostingView(rootView: IslandView(m: m, live: live, onNext: { [weak self] in self?.askNext() }, onFeedback: { [weak self] up in self?.feedback(up) },
-      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, conns: conns, profileList: (ListenConfig.load().profiles ?? []).map { ($0.name, String($0.port)) }, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() }))
+      onSay: { [weak self] q in self?.sayPrepared(q) }, onCopyText: { t in NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string) }, settings: settings, conns: conns, profileList: (ListenConfig.load().profiles ?? []).map { ($0.name, String($0.port)) }, ctx: ctx, onDropFiles: { [weak self] u in self?.dropFiles(u) }, onCloseContext: { [weak self] in self?.closeContext() },
+      onFinishOnboarding: { [weak self] in self?.finishOnboarding(runDemo: false) }, onStartDemo: { [weak self] in self?.finishOnboarding(runDemo: true) }))
     panel = p
     m.onDone = { [weak self] in self?.afterAnswer(); if let s = self { s.event("answer", ["first_word_s": s.m.lastFirstWord, "kind": s.m.asked ? "asked" : (s.m.live ? "live" : "typed")]) } }
     NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] e in self?.key(e) ?? e }
@@ -131,6 +132,10 @@ struct DemoBackdrop: View {
       }
     }
     if args.contains("--demo-tour") { tour() }
+    let hasDevArg = args.contains { $0.hasPrefix("--demo-") || $0.hasPrefix("--selftest-") }
+    if !hasDevArg && !UserDefaults.standard.bool(forKey: "onboardingDone") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.checkFirstRun() }
+    }
     if let i = args.firstIndex(of: "--demo-drop"), i + 1 < args.count {
       dropFiles([URL(fileURLWithPath: args[i + 1])])
       if let j = args.firstIndex(of: "--demo-note"), j + 1 < args.count {
@@ -144,6 +149,7 @@ struct DemoBackdrop: View {
     if e.type == .flagsChanged { let c = e.modifierFlags.contains(.command); if c != live.cmdHeld { withAnimation(.easeOut(duration: 0.12)) { live.cmdHeld = c } }; return e }
     let cmd = e.modifierFlags.contains(.command)
     switch Int(e.keyCode) {
+    case kVK_Escape where live.showOnboarding: withAnimation(live.spring()) { live.showOnboarding = false }; hideIfIdle(); return nil
     case kVK_Escape where live.showContext: closeContext(); return nil
     case kVK_Escape where live.showToday: withAnimation(live.spring()) { live.showToday = false }; hideIfIdle(); return nil
     case kVK_Escape where live.showSettings: withAnimation(live.spring()) { live.showSettings = false }; rebuildListenMode(); hideIfIdle(); return nil
@@ -437,6 +443,7 @@ struct DemoBackdrop: View {
     case "asked": m.question = "When is the holdout read-out planned?"; m.depth = "say"; m.asked = true; m.live = true; set(.asked); surface(key: false); m.ask()
     case "brief": refreshBrief(); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { self.set(.pre); withAnimation(self.live.spring()) { self.live.showBrief = true }; self.surface(key: false) }
     case "settings": menuSettings()
+    case "onboarding": openOnboarding()
     case "today": openToday()
     case "tour": tour()
     case "landed":
@@ -517,8 +524,9 @@ struct DemoBackdrop: View {
     let cal = NSMenuItem(title: "Record speaker sample (during a call)", action: #selector(recordSpeakerSample), keyEquivalent: ""); cal.target = self
     menu.addItem(.separator()); menu.addItem(cal)
     let td = NSMenuItem(title: "Today…", action: #selector(menuToday), keyEquivalent: "t"); td.target = self; menu.addItem(td)
+    let wiz = NSMenuItem(title: "Setup wizard…", action: #selector(menuOnboarding), keyEquivalent: ""); wiz.target = self
     let st = NSMenuItem(title: "Settings…", action: #selector(menuSettings), keyEquivalent: ","); st.target = self
-    menu.addItem(.separator()); menu.addItem(st)
+    menu.addItem(.separator()); menu.addItem(wiz); menu.addItem(st)
     let quit = NSMenuItem(title: "Quit Wingman", action: #selector(menuQuit), keyEquivalent: "q"); quit.target = self
     menu.addItem(.separator()); menu.addItem(quit)
     statusItem.menu = menu
@@ -541,7 +549,31 @@ struct DemoBackdrop: View {
     var files: [String] = []
     for i in 0..<5 { DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 2) { files.append(self.listener.meet.dump(to: dir)); if files.count == 5 { self.listenStatus.title = "Listen: speaker sample saved (\(files.count) snapshots)" } } }
   }
-  @objc func menuSettings() { m.manual = false; live.showBrief = false; conns.port = m.port; conns.load(); withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
+  @objc func menuOnboarding() { openOnboarding() }
+  func openOnboarding() {
+    m.manual = false; live.showBrief = false; live.showSettings = false; live.showToday = false; live.showContext = false
+    conns.port = m.port; conns.load()
+    withAnimation(live.spring()) { live.showOnboarding = true }
+    surface(key: true)
+  }
+  func finishOnboarding(runDemo: Bool) {
+    UserDefaults.standard.set(true, forKey: "onboardingDone")
+    withAnimation(live.spring()) { live.showOnboarding = false }
+    refreshBrief(); refreshHealth()
+    if runDemo { tour() } else { hideIfIdle() }
+  }
+  func checkFirstRun() {
+    guard let url = URL(string: "http://127.0.0.1:\(m.port)/connections") else { return }
+    URLSession.shared.dataTask(with: url) { d, _, _ in
+      guard let d, let l = try? JSONDecoder().decode(ConnList.self, from: d) else { return }
+      let hasClaude = l.connections.contains { $0.id == "anthropic" && $0.connected }
+      DispatchQueue.main.async {
+        if hasClaude { UserDefaults.standard.set(true, forKey: "onboardingDone") }
+        else { self.openOnboarding() }
+      }
+    }.resume()
+  }
+  @objc func menuSettings() { m.manual = false; live.showBrief = false; live.showOnboarding = false; conns.port = m.port; conns.load(); withAnimation(live.spring()) { live.showSettings = true }; surface(key: true) }
   func refreshHealth() {
     // connection attention across all profiles (shown in the menu + menu bar icon)
     for p in profiles.isEmpty ? [ProfileRef(name: "work", port: Int(m.port) ?? 8787, store: "", vocabulary_file: nil)] : profiles {
