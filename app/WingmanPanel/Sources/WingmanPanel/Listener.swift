@@ -21,7 +21,18 @@ struct VocabFile: Decodable { struct Fix: Decodable { let from: String; let to: 
 final class Converter16k {
   let out = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false)!
   var conv: AVAudioConverter?; var inFmt: AVAudioFormat?
-  func convert(_ buf: AVAudioPCMBuffer) -> [Float] {
+  // AVAudioConverter turns >2 discrete channels (audio interfaces, e.g. 4 inputs) into silence and drops channel 2 of
+  // stereo: add the first two channels ourselves, then convert mono.
+  private func mono(_ b: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+    guard b.format.channelCount > 1, let src = b.floatChannelData,
+          let f = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: b.format.sampleRate, channels: 1, interleaved: false),
+          let m = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: b.frameLength), let dst = m.floatChannelData?[0] else { return b }
+    m.frameLength = b.frameLength; let st = b.stride, l = src[0], r = b.format.isInterleaved ? src[0] + 1 : src[1]
+    for i in 0..<Int(b.frameLength) { dst[i] = max(-1, min(1, l[i * st] + r[i * st])) }
+    return m
+  }
+  func convert(_ raw: AVAudioPCMBuffer) -> [Float] {
+    let buf = mono(raw)
     if inFmt != buf.format { inFmt = buf.format; conv = AVAudioConverter(from: buf.format, to: out) }
     guard let conv else { return [] }
     let cap = AVAudioFrameCount(Double(buf.frameLength) * 16000 / buf.format.sampleRate) + 32
@@ -176,6 +187,7 @@ final class SystemTap {
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd_HHmmss"
     outPath = "\(dir)/\(f.string(from: Date())).jsonl"
     FileManager.default.createFile(atPath: outPath, contents: nil); out = FileHandle(forWritingAtPath: outPath)
+    let micAllowed = await AVCaptureDevice.requestAccess(for: .audio)   // wait for the answer: a mic started before it stays silent
     set("loading models…")
     do { try await tr.load(vocabFile: cfg.vocabulary_file) } catch { set("model load failed: \(error.localizedDescription)"); return }
     let t0 = Date()
@@ -186,7 +198,7 @@ final class SystemTap {
     do { try tap.start { [weak self] b in guard let self else { return }; let s = self.sysConv.convert(b); self.others?.feed(s); let v = self.rms(s); DispatchQueue.main.async { self.level("others", v) } } }
     catch { set("system audio failed: \(error.localizedDescription)") }
     if MeetSpeakers.trusted(prompt: true) { meet.start() }   // speaker names from Google Meet (needs Accessibility permission)
-    running = true; set("listening")
+    running = true; set(micAllowed ? "listening" : "listening · microphone not allowed")
   }
   func startMic() throws {
     engine.stop(); engine = AVAudioEngine()
