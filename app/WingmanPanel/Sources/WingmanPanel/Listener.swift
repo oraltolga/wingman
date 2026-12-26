@@ -101,46 +101,84 @@ final class Segmenter {
 }
 
 final class SystemTap {
+  private typealias OnChange = @convention(block) (UInt32, UnsafePointer<AudioObjectPropertyAddress>) -> Void   // a real block: Core Audio removes it by its address
+  private static let system = AudioObjectID(kAudioObjectSystemObject)
+  private static func address(_ s: AudioObjectPropertySelector) -> AudioObjectPropertyAddress { .init(mSelector: s, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain) }
   var tapID = AudioObjectID(kAudioObjectUnknown); var aggID = AudioObjectID(kAudioObjectUnknown); var procID: AudioDeviceIOProcID?
-  var fmt: AVAudioFormat?
+  private let q = DispatchQueue(label: "wingman.tap"); private var fmt: AVAudioFormat?   // fmt is used on q only
+  private var onRate: OnChange?; private var onOutput: OnChange?; private var clockUID = ""; private var onBuffer: ((AVAudioPCMBuffer) -> Void)?
   func start(onBuffer: @escaping (AVAudioPCMBuffer) -> Void) throws {
-    let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-    desc.uuid = UUID(); desc.muteBehavior = .unmuted; desc.isPrivate = true; desc.name = "Wingman"
-    var err = AudioHardwareCreateProcessTap(desc, &tapID)
-    guard err == noErr else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "AudioHardwareCreateProcessTap \(err)"]) }
-    var addr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    var asbd = AudioStreamBasicDescription(); var sz = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-    err = AudioObjectGetPropertyData(tapID, &addr, 0, nil, &sz, &asbd)
-    guard err == noErr, let f = AVAudioFormat(streamDescription: &asbd) else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "tap format \(err)"]) }
-    fmt = f
-    // the default output device is the clock for the aggregate; without it the tap runs at the wrong rate
-    var outID = AudioObjectID(kAudioObjectUnknown); var osz = UInt32(MemoryLayout<AudioObjectID>.size)
-    var oaddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultSystemOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &oaddr, 0, nil, &osz, &outID)
-    var outUID: CFString = "" as CFString; var usz = UInt32(MemoryLayout<CFString>.size)
-    var uaddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-    _ = withUnsafeMutablePointer(to: &outUID) { AudioObjectGetPropertyData(outID, &uaddr, 0, nil, &usz, $0) }
-    let ouid = outUID as String
-    FileHandle.standardError.write("tap format: \(f) · clock device: \(ouid)\n".data(using: .utf8)!)
-    let agg: [String: Any] = [kAudioAggregateDeviceNameKey: "Wingman Tap", kAudioAggregateDeviceUIDKey: UUID().uuidString,
-                              kAudioAggregateDeviceMainSubDeviceKey: ouid,
-                              kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: ouid]],
-                              kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceIsStackedKey: false,
-                              kAudioAggregateDeviceTapAutoStartKey: true,
-                              kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]]]
-    err = AudioHardwareCreateAggregateDevice(agg as CFDictionary, &aggID)
-    guard err == noErr else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "aggregate \(err)"]) }
-    let q = DispatchQueue(label: "wingman.tap")
-    err = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, q) { [weak self] _, inData, _, _, _ in
-      guard let self, let f = self.fmt, let b = AVAudioPCMBuffer(pcmFormat: f, bufferListNoCopy: inData, deallocator: nil) else { return }
-      onBuffer(b)
-    }
-    guard err == noErr else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "ioproc \(err)"]) }
-    err = AudioDeviceStart(aggID, procID)
-    guard err == noErr else { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "start \(err)"]) }
+    stop(); self.onBuffer = onBuffer; try open()
+    // another output device (AirPods connected or gone): the clock device changes, so build the tap again
+    let b: OnChange = { [weak self] _, _ in self?.reopen() }
+    var a = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+    if AudioObjectAddPropertyListenerBlock(Self.system, &a, .main, b) == noErr { onOutput = b }
   }
   func stop() {
+    if let b = onOutput { var a = Self.address(kAudioHardwarePropertyDefaultOutputDevice); AudioObjectRemovePropertyListenerBlock(Self.system, &a, .main, b); onOutput = nil }
+    onBuffer = nil; close()
+  }
+  // Right after a change the new device is often not ready: try again.
+  private func reopen(_ tries: Int = 5) {
+    guard onBuffer != nil, procID == nil || Self.outputUID() != clockUID else { return }
+    close()
+    do { try open() } catch {
+      FileHandle.standardError.write("tap restart failed: \(error.localizedDescription)\n".data(using: .utf8)!)
+      if tries > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.reopen(tries - 1) } }
+    }
+  }
+  private static func outputUID() -> String {
+    var id = AudioObjectID(kAudioObjectUnknown); var z = UInt32(MemoryLayout<AudioObjectID>.size); var a = address(kAudioHardwarePropertyDefaultOutputDevice)
+    guard AudioObjectGetPropertyData(system, &a, 0, nil, &z, &id) == noErr, id != kAudioObjectUnknown else { return "" }
+    var uid: Unmanaged<CFString>?; z = UInt32(MemoryLayout<Unmanaged<CFString>?>.size); a = address(kAudioDevicePropertyDeviceUID)
+    return AudioObjectGetPropertyData(id, &a, 0, nil, &z, &uid) == noErr ? (uid?.takeRetainedValue() as String? ?? "") : ""
+  }
+  // The tap delivers samples at the rate of the clock device, not at the rate in the tap format. AirPods drop from 48 to
+  // 24 kHz when their microphone starts: with the old rate the speech runs at double speed and is misheard. Runs on q.
+  private func readRate(_ id: AudioObjectID) {
+    var a = Self.address(kAudioDevicePropertyNominalSampleRate); var rate = Float64(0); var z = UInt32(MemoryLayout<Float64>.size)
+    guard AudioObjectGetPropertyData(id, &a, 0, nil, &z, &rate) == noErr, rate > 0, let f = fmt, f.sampleRate != rate else { return }
+    var d = f.streamDescription.pointee; d.mSampleRate = rate
+    if let n = AVAudioFormat(streamDescription: &d) { fmt = n }
+  }
+  private func open() throws {
+    func check(_ err: OSStatus, _ what: String) throws { if err != noErr { throw NSError(domain: "tap", code: Int(err), userInfo: [NSLocalizedDescriptionKey: "\(what) \(err)"]) } }
+    do {
+      let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+      desc.uuid = UUID(); desc.muteBehavior = .unmuted; desc.isPrivate = true; desc.name = "Wingman"
+      try check(AudioHardwareCreateProcessTap(desc, &tapID), "AudioHardwareCreateProcessTap")
+      var a = Self.address(kAudioTapPropertyFormat); var asbd = AudioStreamBasicDescription(); var z = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+      try check(AudioObjectGetPropertyData(tapID, &a, 0, nil, &z, &asbd), "tap format")
+      guard let f = AVAudioFormat(streamDescription: &asbd) else { try check(-1, "tap format"); return }
+      // the default output device is the clock for the aggregate; without it the tap runs at the wrong rate
+      let ouid = Self.outputUID(); if ouid.isEmpty { try check(-1, "no output device") }
+      FileHandle.standardError.write("tap format: \(f) · clock device: \(ouid)\n".data(using: .utf8)!)
+      let agg: [String: Any] = [kAudioAggregateDeviceNameKey: "Wingman Tap", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+                                kAudioAggregateDeviceMainSubDeviceKey: ouid,
+                                kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: ouid]],
+                                kAudioAggregateDeviceIsPrivateKey: true, kAudioAggregateDeviceIsStackedKey: false,
+                                kAudioAggregateDeviceTapAutoStartKey: true,
+                                kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]]]
+      try check(AudioHardwareCreateAggregateDevice(agg as CFDictionary, &aggID), "aggregate")
+      let id = aggID, sink = onBuffer
+      let b: OnChange = { [weak self] _, _ in self?.readRate(id) }
+      a = Self.address(kAudioDevicePropertyNominalSampleRate)
+      if AudioObjectAddPropertyListenerBlock(id, &a, q, b) == noErr { onRate = b }
+      q.sync { fmt = f; readRate(id) }
+      try check(AudioDeviceCreateIOProcIDWithBlock(&procID, id, q) { [weak self] _, inData, _, _, _ in
+        // an output device with inputs (audio interface) adds its own buffers in front: the tap is the last one
+        guard let self, let f = self.fmt, let tap = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData)).last else { return }
+        var one = AudioBufferList(mNumberBuffers: 1, mBuffers: tap)
+        withUnsafePointer(to: &one) { p in if let b = AVAudioPCMBuffer(pcmFormat: f, bufferListNoCopy: p, deallocator: nil) { sink?(b) } }
+      }, "ioproc")
+      try check(AudioDeviceStart(id, procID), "start")
+      clockUID = ouid
+    } catch { close(); throw error }
+  }
+  private func close() {
+    if let b = onRate { var a = Self.address(kAudioDevicePropertyNominalSampleRate); AudioObjectRemovePropertyListenerBlock(aggID, &a, q, b); onRate = nil }
     if let p = procID { AudioDeviceStop(aggID, p); AudioDeviceDestroyIOProcID(aggID, p) }
+    q.sync { fmt = nil }   // wait for a running callback
     if aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggID) }
     if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
     procID = nil; aggID = AudioObjectID(kAudioObjectUnknown); tapID = AudioObjectID(kAudioObjectUnknown)
